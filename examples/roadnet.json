@@ -1,0 +1,151 @@
+{
+  "roads": [
+    {
+      "id": "road_A",
+      "startIntersection": "int_1",
+      "endIntersection": "int_2",
+      "lanes": [
+        {
+          "id": "lane_E1",
+          "length": 300.0,
+          "capacity": 30
+        }
+      ]
+    },
+    {
+      "id": "road_B",
+      "startIntersection": "int_1",
+      "endIntersection": "int_3",
+      "lanes": [
+        {
+          "id": "lane_N1",
+          "length": 300.0,
+          "capacity": 30
+        }
+      ]
+    },
+    {
+      "id": "road_C",
+      "startIntersection": "int_2",
+      "endIntersection": "int_4",
+      "lanes": [
+        {
+          "id": "lane_N2",
+          "length": 300.0,
+          "capacity": 30
+        },
+        {
+          "id": "lane_S2",
+          "length": 300.0,
+          "capacity": 30
+        }
+      ]
+    },
+    {
+      "id": "road_D",
+      "startIntersection": "int_3",
+      "endIntersection": "int_4",
+      "lanes": [
+        {
+          "id": "lane_E2",
+          "length": 300.0,
+          "capacity": 30
+        }
+      ]
+    }
+  ],
+  "intersections": [
+    {
+      "id": "int_1",
+      "roadLinks": [
+        {
+          "startRoad": "road_A",
+          "endRoad": "road_B",
+          "type": "go_straight"
+        },
+        {
+          "startRoad": "road_B",
+          "endRoad": "road_A",
+          "type": "turn_left"
+        }
+      ],
+      "trafficLight": {
+        "lightphases": [
+          {"time": 30.0, "availableRoadLinks": [1], "name": "NS_GREEN"},
+          {"time": 3.0, "availableRoadLinks": [1], "name": "NS_YELLOW"},
+          {"time": 30.0, "availableRoadLinks": [0], "name": "EW_GREEN"},
+          {"time": 3.0, "availableRoadLinks": [0], "name": "EW_YELLOW"}
+        ]
+      }
+    },
+    {
+      "id": "int_2",
+      "roadLinks": [
+        {
+          "startRoad": "road_A",
+          "endRoad": "road_C",
+          "type": "go_straight"
+        },
+        {
+          "startRoad": "road_C",
+          "endRoad": "road_A",
+          "type": "turn_left"
+        }
+      ],
+      "trafficLight": {
+        "lightphases": [
+          {"time": 30.0, "availableRoadLinks": [1], "name": "NS_GREEN"},
+          {"time": 3.0, "availableRoadLinks": [1], "name": "NS_YELLOW"},
+          {"time": 30.0, "availableRoadLinks": [0], "name": "EW_GREEN"},
+          {"time": 3.0, "availableRoadLinks": [0], "name": "EW_YELLOW"}
+        ]
+      }
+    },
+    {
+      "id": "int_3",
+      "roadLinks": [
+        {
+          "startRoad": "road_B",
+          "endRoad": "road_D",
+          "type": "go_straight"
+        },
+        {
+          "startRoad": "road_D",
+          "endRoad": "road_B",
+          "type": "turn_left"
+        }
+      ],
+      "trafficLight": {
+        "lightphases": [
+          {"time": 30.0, "availableRoadLinks": [1], "name": "NS_GREEN"},
+          {"time": 3.0, "availableRoadLinks": [1], "name": "NS_YELLOW"},
+          {"time": 30.0, "availableRoadLinks": [0], "name": "EW_GREEN"},
+          {"time": 3.0, "availableRoadLinks": [0], "name": "EW_YELLOW"}
+        ]
+      }
+    },
+    {
+      "id": "int_4",
+      "roadLinks": [
+        {
+          "startRoad": "road_C",
+          "endRoad": "road_D",
+          "type": "go_straight"
+        },
+        {
+          "startRoad": "road_D",
+          "endRoad": "road_C",
+          "type": "turn_left"
+        }
+      ],
+      "trafficLight": {
+        "lightphases": [
+          {"time": 30.0, "availableRoadLinks": [1], "name": "NS_GREEN"},
+          {"time": 3.0, "availableRoadLinks": [1], "name": "NS_YELLOW"},
+          {"time": 30.0, "availableRoadLinks": [0], "name": "EW_GREEN"},
+          {"time": 3.0, "availableRoadLinks": [0], "name": "EW_YELLOW"}
+        ]
+      }
+    }
+  ]
+}

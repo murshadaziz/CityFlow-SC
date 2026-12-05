@@ -1,8 +1,10 @@
 """Immutable road-network ADTs with representation invariants."""
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
+import json
 from math import isfinite
+from pathlib import Path
 from types import MappingProxyType
 
 
@@ -602,3 +604,279 @@ class RoadNet:
                 return intersection
         assert self._check_rep()
         raise ValueError(f"unknown intersection id: {intersection_id}")
+
+
+def _json_object(value: object, location: str) -> Mapping[str, object]:
+    """Require a JSON object at the given location.
+
+    Args: value: Parsed JSON value.
+    location: Human-readable JSON location.
+    Returns: The object mapping.
+    Raises: ValueError if value is not a JSON object.
+    Requires (pre): value is a parsed JSON value.
+    Ensures (post): The returned value is a mapping with string keys.
+    """
+    if not isinstance(value, dict) or any(
+        not isinstance(key, str) for key in value
+    ):
+        raise ValueError(f"{location} must be an object")
+    return value
+
+
+def _json_list(value: object, location: str) -> list[object]:
+    """Require a JSON array at the given location.
+
+    Args: value: Parsed JSON value.
+    location: Human-readable JSON location.
+    Returns: The array contents.
+    Raises: ValueError if value is not a JSON array.
+    Requires (pre): value is a parsed JSON value.
+    Ensures (post): The returned value is a JSON list.
+    """
+    if not isinstance(value, list):
+        raise ValueError(f"{location} must be an array")
+    return value
+
+
+def _json_field(
+    value: Mapping[str, object], field: str, location: str
+) -> object:
+    """Return a required field from a JSON object.
+
+    Args: value: JSON object to inspect.
+    field: Required field name.
+    location: Human-readable JSON location.
+    Returns: The field value.
+    Raises: ValueError if the field is missing.
+    Requires (pre): value is a JSON object.
+    Ensures (post): The returned value is the requested field.
+    """
+    if field not in value:
+        raise ValueError(f"{location} is missing required field {field!r}")
+    return value[field]
+
+
+def _json_string(value: object, location: str) -> str:
+    """Require a string value in the JSON document.
+
+    Args: value: Parsed JSON value.
+    location: Human-readable JSON location.
+    Returns: The string value.
+    Raises: ValueError if value is not a string.
+    Requires (pre): value is a parsed JSON value.
+    Ensures (post): The returned value is a string.
+    """
+    if not isinstance(value, str):
+        raise ValueError(f"{location} must be a string")
+    return value
+
+
+def _json_number(value: object, location: str) -> float:
+    """Require a finite number in the JSON document.
+
+    Args: value: Parsed JSON value.
+    location: Human-readable JSON location.
+    Returns: The value as a float.
+    Raises: ValueError if value is not a finite number.
+    Requires (pre): value is a parsed JSON value.
+    Ensures (post): The returned value is finite.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{location} must be a number")
+    try:
+        result = float(value)
+    except OverflowError as error:
+        raise ValueError(f"{location} must be finite") from error
+    if not isfinite(result):
+        raise ValueError(f"{location} must be finite")
+    return result
+
+
+def _json_int(value: object, location: str) -> int:
+    """Require an integer value in the JSON document.
+
+    Args: value: Parsed JSON value.
+    location: Human-readable JSON location.
+    Returns: The integer value.
+    Raises: ValueError if value is not an integer.
+    Requires (pre): value is a parsed JSON value.
+    Ensures (post): The returned value is an integer and not a bool.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{location} must be an integer")
+    return value
+
+
+def _reject_json_constant(value: str) -> object:
+    """Reject non-standard JSON constants such as NaN and Infinity.
+
+    Args: value: Non-standard constant encountered by the JSON parser.
+    Returns: Never returns.
+    Raises: ValueError because the constant is not valid JSON.
+    Requires (pre): The JSON parser encountered a non-standard constant.
+    Ensures (post): Invalid JSON constants cannot enter the road network.
+    """
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
+def load_roadnet(path: str | Path) -> RoadNet:
+    """Load a simplified road network from a JSON file.
+
+    Args: path: Path to a JSON file with roads and intersections.
+    Returns: A validated immutable road network.
+    Raises: ValueError for malformed JSON, missing fields, or invalid references;
+        OSError if the file cannot be read.
+    Requires (pre): path is a string or pathlib.Path.
+    Ensures (post): The returned network satisfies its representation invariant.
+    """
+    assert isinstance(path, (str, Path))
+    try:
+        document = json.loads(
+            Path(path).read_text(encoding="utf-8"),
+            parse_constant=_reject_json_constant,
+        )
+    except json.JSONDecodeError as error:
+        raise ValueError("roadnet file contains malformed JSON") from error
+
+    try:
+        root = _json_object(document, "roadnet")
+        raw_roads = _json_list(_json_field(root, "roads", "roadnet"), "roads")
+        raw_intersections = _json_list(
+            _json_field(root, "intersections", "roadnet"), "intersections"
+        )
+        roads: list[Road] = []
+        for road_index, raw_road in enumerate(raw_roads):
+            location = f"roads[{road_index}]"
+            road_data = _json_object(raw_road, location)
+            raw_lanes = _json_list(
+                _json_field(road_data, "lanes", location), f"{location}.lanes"
+            )
+            lanes: list[Lane] = []
+            for lane_index, raw_lane in enumerate(raw_lanes):
+                lane_location = f"{location}.lanes[{lane_index}]"
+                lane_data = _json_object(raw_lane, lane_location)
+                lane_vehicles = _json_list(
+                    lane_data.get("vehicles", []), f"{lane_location}.vehicles"
+                )
+                lanes.append(
+                    Lane(
+                        _json_string(
+                            _json_field(lane_data, "id", lane_location),
+                            f"{lane_location}.id",
+                        ),
+                        _json_number(
+                            _json_field(lane_data, "length", lane_location),
+                            f"{lane_location}.length",
+                        ),
+                        _json_int(
+                            _json_field(lane_data, "capacity", lane_location),
+                            f"{lane_location}.capacity",
+                        ),
+                        tuple(
+                            _json_string(vehicle, f"{lane_location}.vehicles")
+                            for vehicle in lane_vehicles
+                        ),
+                    )
+                )
+            roads.append(
+                Road(
+                    _json_string(
+                        _json_field(road_data, "id", location), f"{location}.id"
+                    ),
+                    _json_string(
+                        _json_field(road_data, "startIntersection", location),
+                        f"{location}.startIntersection",
+                    ),
+                    _json_string(
+                        _json_field(road_data, "endIntersection", location),
+                        f"{location}.endIntersection",
+                    ),
+                    tuple(lanes),
+                )
+            )
+
+        road_ids = {road.road_id for road in roads}
+        intersections: list[Intersection] = []
+        for intersection_index, raw_intersection in enumerate(raw_intersections):
+            location = f"intersections[{intersection_index}]"
+            intersection_data = _json_object(raw_intersection, location)
+            raw_links = _json_list(
+                _json_field(intersection_data, "roadLinks", location),
+                f"{location}.roadLinks",
+            )
+            road_links: list[RoadLink] = []
+            for link_index, raw_link in enumerate(raw_links):
+                link_location = f"{location}.roadLinks[{link_index}]"
+                link_data = _json_object(raw_link, link_location)
+                start_road = _json_string(
+                    _json_field(link_data, "startRoad", link_location),
+                    f"{link_location}.startRoad",
+                )
+                end_road = _json_string(
+                    _json_field(link_data, "endRoad", link_location),
+                    f"{link_location}.endRoad",
+                )
+                for road_id in (start_road, end_road):
+                    if road_id not in road_ids:
+                        raise ValueError(
+                            f"{link_location} references unknown road {road_id!r}"
+                        )
+                road_links.append(
+                    RoadLink(
+                        start_road,
+                        end_road,
+                        _json_string(
+                            _json_field(link_data, "type", link_location),
+                            f"{link_location}.type",
+                        ),
+                    )
+                )
+
+            light_location = f"{location}.trafficLight"
+            light_data = _json_object(
+                _json_field(intersection_data, "trafficLight", location),
+                light_location,
+            )
+            raw_phases = _json_list(
+                _json_field(light_data, "lightphases", light_location),
+                f"{light_location}.lightphases",
+            )
+            phases: list[Mapping[str, object]] = []
+            for phase_index, raw_phase in enumerate(raw_phases):
+                phase_location = f"{light_location}.lightphases[{phase_index}]"
+                phase_data = _json_object(raw_phase, phase_location)
+                available_links = _json_list(
+                    _json_field(phase_data, "availableRoadLinks", phase_location),
+                    f"{phase_location}.availableRoadLinks",
+                )
+                phase: dict[str, object] = {
+                    "time": _json_number(
+                        _json_field(phase_data, "time", phase_location),
+                        f"{phase_location}.time",
+                    ),
+                    "availableRoadLinks": [
+                        _json_int(index, f"{phase_location}.availableRoadLinks")
+                        for index in available_links
+                    ],
+                }
+                if "name" in phase_data:
+                    phase["name"] = _json_string(
+                        phase_data["name"], f"{phase_location}.name"
+                    )
+                phases.append(phase)
+            intersections.append(
+                Intersection(
+                    _json_string(
+                        _json_field(intersection_data, "id", location),
+                        f"{location}.id",
+                    ),
+                    tuple(road_links),
+                    TrafficLight(tuple(phases)),
+                )
+            )
+        roadnet = RoadNet(tuple(roads), tuple(intersections))
+    except AssertionError as error:
+        raise ValueError("roadnet JSON violates a representation invariant") from error
+
+    assert roadnet._check_rep()
+    return roadnet

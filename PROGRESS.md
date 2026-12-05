@@ -3,7 +3,7 @@
 - [x] Task 1: Project setup
 - [x] Task 2: Immutable DTOs
 - [x] Task 3a: Road network ADTs
-- [ ] Task 3b: Roadnet contracts
+- [x] Task 3b: Road network JSON loader and sample grid
 - [ ] Task 4: Simulator
 - [ ] Task 5: Telemetry
 - [ ] Task 6a: DSL grammar
