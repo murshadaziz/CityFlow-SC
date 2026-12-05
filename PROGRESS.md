@@ -1,0 +1,21 @@
+# Project progress
+
+- [x] Task 1: Project setup
+- [ ] Task 2: Immutable DTOs
+- [ ] Task 3a: Roadnet loader
+- [ ] Task 3b: Roadnet contracts
+- [ ] Task 4: Simulator
+- [ ] Task 5: Telemetry
+- [ ] Task 6a: DSL grammar
+- [ ] Task 6b: DSL parser
+- [ ] Task 6c: DSL evaluator
+- [ ] Task 7: Policy validation
+- [ ] Task 8: Conflict resolution
+- [ ] Task 9: Runtime
+- [ ] Task 10: Policy file
+- [ ] Task 11: Shared state and workers
+- [ ] Task 12: Demo
+- [ ] Task 13a: UML and architecture docs
+- [ ] Task 13b: Thread safety doc
+- [ ] Task 13c: Concept mapping and bug log
+- [ ] Task 14: Final check
