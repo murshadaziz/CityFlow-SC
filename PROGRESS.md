@@ -1,7 +1,7 @@
 # Project progress
 
 - [x] Task 1: Project setup
-- [ ] Task 2: Immutable DTOs
+- [x] Task 2: Immutable DTOs
 - [ ] Task 3a: Roadnet loader
 - [ ] Task 3b: Roadnet contracts
 - [ ] Task 4: Simulator
