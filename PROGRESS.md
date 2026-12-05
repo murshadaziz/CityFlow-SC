@@ -2,7 +2,7 @@
 
 - [x] Task 1: Project setup
 - [x] Task 2: Immutable DTOs
-- [ ] Task 3a: Roadnet loader
+- [x] Task 3a: Road network ADTs
 - [ ] Task 3b: Roadnet contracts
 - [ ] Task 4: Simulator
 - [ ] Task 5: Telemetry
