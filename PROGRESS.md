@@ -5,7 +5,7 @@
 - [x] Task 3a: Road network ADTs
 - [x] Task 3b: Road network JSON loader and sample grid
 - [x] Task 4: Recursive routing
-- [ ] Task 5: Telemetry
+- [x] Task 5: Vehicles and car-following
 - [ ] Task 6a: DSL grammar
 - [ ] Task 6b: DSL parser
 - [ ] Task 6c: DSL evaluator
