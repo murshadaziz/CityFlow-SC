@@ -4,7 +4,7 @@
 - [x] Task 2: Immutable DTOs
 - [x] Task 3a: Road network ADTs
 - [x] Task 3b: Road network JSON loader and sample grid
-- [ ] Task 4: Simulator
+- [x] Task 4: Recursive routing
 - [ ] Task 5: Telemetry
 - [ ] Task 6a: DSL grammar
 - [ ] Task 6b: DSL parser
