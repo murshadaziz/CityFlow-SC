@@ -8,7 +8,7 @@ from pathlib import Path
 import random
 from types import MappingProxyType
 
-from .dto import TelemetryRecord
+from .dto import ActionRequest, Event, TelemetryRecord
 from .roadnet import Lane, RoadNet
 from .vehicle import Vehicle, next_speed
 
@@ -56,26 +56,30 @@ class _VehicleState:
 
 @dataclass(slots=True)
 class _SignalState:
-    """Current fixed-time phase and elapsed phase time for one intersection."""
+    """Fixed-time signal clock and optional emergency movement override."""
 
     phase_index: int = 0
     phase_elapsed: float = 0.0
+    phase_durations: tuple[float, ...] = ()
+    emergency_active: bool = False
+    emergency_link_indices: tuple[int, ...] = ()
 
 
 class Simulator:
     """Simulate scheduled vehicles, fixed-time signals, and road movement.
 
-    AF: Represents simulation time, signal phases, flow schedules, pending
-    vehicles, active vehicles positioned on lanes, and completed vehicles.
+    AF: Represents simulation time, fixed-time signal cycles with temporary
+    emergency overrides, flow schedules, pending and active vehicles, and trips.
     RI: Every active vehicle occurs in exactly one lane; lane capacities and
-    bumper separation hold; each vehicle follows a valid route; signal phases
-    and flow schedules are valid; simulation time is finite and non-negative.
+    bumper separation hold; routes and signal states are valid; lifecycle steps
+    are consistent; simulation time is finite and non-negative.
     Vehicle.position is its front-bumper distance from the road start.
 
     Args: roadnet: Valid immutable road network.
     flows: CityFlow-style flow objects or a path to a JSON array of flows.
     config: Simulation settings or a path to a JSON object; interval, start_hour,
-        and seed default to 1.0 seconds, 6.0 hours, and zero.
+        min_green, emergency_radius, and seed default to 1.0 seconds, 6.0 hours,
+        5.0 seconds, 50.0 meters, and zero.
     Returns: An initialized simulator with time zero.
     Raises: ValueError for invalid configuration, flows, or unsupported initial
         lane occupancy; OSError if a JSON input file cannot be read.
@@ -101,6 +105,16 @@ class Simulator:
         self._start_hour = self._number(
             config_data.get("start_hour", 6.0), "config.start_hour"
         )
+        self._min_green = self._number(
+            config_data.get("min_green", 5.0), "config.min_green"
+        )
+        if self._min_green < 0:
+            raise ValueError("config.min_green must be non-negative")
+        self._emergency_radius = self._number(
+            config_data.get("emergency_radius", 50.0), "config.emergency_radius"
+        )
+        if self._emergency_radius < 0:
+            raise ValueError("config.emergency_radius must be non-negative")
         seed = config_data.get("seed", 0)
         if isinstance(seed, bool) or not isinstance(seed, int):
             raise ValueError("config.seed must be an integer")
@@ -110,8 +124,13 @@ class Simulator:
         self._roads = roadnet.get_roads()
         self._intersections = roadnet.get_intersections()
         self._signals = {
-            intersection_id: _SignalState()
-            for intersection_id in self._intersections
+            intersection_id: _SignalState(
+                phase_durations=tuple(
+                    float(phase["time"])
+                    for phase in intersection.traffic_light.lightphases
+                )
+            )
+            for intersection_id, intersection in self._intersections.items()
         }
         movement_indices: dict[tuple[str, str, str], list[int]] = {}
         for intersection_id, intersection in self._intersections.items():
@@ -152,6 +171,9 @@ class Simulator:
         self._pending_spawns: list[_PendingSpawn] = []
         self._active_vehicles: dict[str, _VehicleState] = {}
         self._finished_vehicles: dict[str, Vehicle] = {}
+        self._spawn_steps: dict[str, int] = {}
+        self._finish_steps: dict[str, int] = {}
+        self._phase_change_steps: dict[str, int] = {}
         self._step = 0
         self._schedule_due_spawns(self._time)
         self._release_pending_spawns()
@@ -461,12 +483,71 @@ class Simulator:
         )
         if not indices:
             return False
+        signal = self._signals[intersection_id]
+        if signal.emergency_active:
+            return any(index in signal.emergency_link_indices for index in indices)
         phases = self._intersections[intersection_id].traffic_light.lightphases
         if not phases:
             return True
-        phase = phases[self._signals[intersection_id].phase_index]
+        phase = phases[signal.phase_index]
         available = phase["availableRoadLinks"]
         return any(index in available for index in indices)
+
+    def _nearest_emergency_movement(
+        self, intersection_id: str
+    ) -> tuple[int, ...] | None:
+        """Find the nearest emergency vehicle's required movement indices.
+
+        Args: intersection_id: Intersection at the stop line.
+        Returns: Matching road-link indexes, or None if no emergency is near.
+        Raises: None.
+        Requires (pre): intersection_id is a known intersection id.
+        Ensures (post): Simulator state is unchanged.
+        """
+        candidates: list[tuple[float, str, tuple[int, ...]]] = []
+        for state in self._active_vehicles.values():
+            if (
+                not state.vehicle.emergency
+                or state.route_index + 1 >= len(state.route)
+            ):
+                continue
+            start_road = state.route[state.route_index]
+            if self._roads[start_road].end_intersection != intersection_id:
+                continue
+            lane_length = self._lane_definitions[state.lane_key].get_length()
+            distance = max(0.0, lane_length - state.vehicle.position)
+            if distance > self._emergency_radius:
+                continue
+            end_road = state.route[state.route_index + 1]
+            movement_indices = self._movement_indices.get(
+                (intersection_id, start_road, end_road), ()
+            )
+            if movement_indices:
+                candidates.append(
+                    (distance, state.vehicle.id, movement_indices)
+                )
+        if not candidates:
+            return None
+        return min(candidates, key=lambda candidate: (candidate[0], candidate[1]))[2]
+
+    def _refresh_emergency_signals(self) -> None:
+        """Update active emergency movements and restore cleared signals.
+
+        Args: None.
+        Returns: None.
+        Raises: None.
+        Requires (pre): Every active signal has a valid emergency movement.
+        Ensures (post): Active emergency signals serve only the nearest vehicle.
+        """
+        for intersection_id, signal in self._signals.items():
+            if not signal.emergency_active:
+                continue
+            movement_indices = self._nearest_emergency_movement(intersection_id)
+            if movement_indices is None:
+                signal.emergency_active = False
+                signal.emergency_link_indices = ()
+            else:
+                signal.emergency_link_indices = movement_indices
 
     def _advance_signals(self) -> None:
         """Advance each signal by one step, carrying time across phase changes.
@@ -475,15 +556,15 @@ class Simulator:
         Returns: None.
         Raises: None.
         Requires (pre): Every signal state references an intersection phase.
-        Ensures (post): Phase elapsed time is less than the active phase duration.
+        Ensures (post): Normal phase clocks advance; emergency clocks remain frozen.
         """
         for intersection_id, state in self._signals.items():
             phases = self._intersections[intersection_id].traffic_light.lightphases
-            if not phases:
+            if not phases or state.emergency_active:
                 continue
             state.phase_elapsed += self._dt
             while True:
-                duration = float(phases[state.phase_index]["time"])
+                duration = state.phase_durations[state.phase_index]
                 if state.phase_elapsed + _TIME_EPSILON < duration:
                     break
                 state.phase_elapsed = max(0.0, state.phase_elapsed - duration)
@@ -498,6 +579,8 @@ class Simulator:
         Requires (pre): intersection_id is a known intersection id.
         Ensures (post): Signal state is unchanged.
         """
+        if self._signals[intersection_id].emergency_active:
+            return "EMERGENCY_GREEN"
         phases = self._intersections[intersection_id].traffic_light.lightphases
         if not phases:
             return "UNSIGNALIZED"
@@ -533,6 +616,7 @@ class Simulator:
             state = _VehicleState(vehicle, flow.route, 0, lane_key)
             self._lane_vehicles[lane_key].append(state)
             self._active_vehicles[vehicle.id] = state
+            self._spawn_steps[vehicle.id] = self._step
         self._pending_spawns = remaining
 
     def _advance_vehicle(self, state: _VehicleState, finish_time: float) -> None:
@@ -556,6 +640,7 @@ class Simulator:
                 position=lane_length,
                 finish_time=finish_time,
             )
+            self._finish_steps[state.vehicle.id] = self._step + 1
             return
 
         next_road_id = state.route[state.route_index + 1]
@@ -592,6 +677,10 @@ class Simulator:
             or not isfinite(self._dt)
             or self._dt <= 0
             or not isfinite(self._start_hour)
+            or not isfinite(self._min_green)
+            or self._min_green < 0
+            or not isfinite(self._emergency_radius)
+            or self._emergency_radius < 0
             or not isfinite(self._time)
             or self._time < 0
             or not isinstance(self._step, int)
@@ -609,15 +698,53 @@ class Simulator:
             return False
         for intersection_id, signal in self._signals.items():
             phases = self._intersections[intersection_id].traffic_light.lightphases
+            if (
+                not isinstance(signal.phase_index, int)
+                or isinstance(signal.phase_index, bool)
+                or not isinstance(signal.phase_elapsed, (int, float))
+                or not isfinite(signal.phase_elapsed)
+                or signal.phase_elapsed < 0
+                or not isinstance(signal.phase_durations, tuple)
+                or len(signal.phase_durations) != len(phases)
+                or any(
+                    not isfinite(duration) or duration <= 0
+                    for duration in signal.phase_durations
+                )
+                or not isinstance(signal.emergency_active, bool)
+                or not isinstance(signal.emergency_link_indices, tuple)
+            ):
+                return False
             if not phases:
                 if signal.phase_index != 0 or signal.phase_elapsed != 0:
                     return False
-            elif (
-                signal.phase_index < 0
-                or signal.phase_index >= len(phases)
-                or not isfinite(signal.phase_elapsed)
-                or signal.phase_elapsed < 0
-                or signal.phase_elapsed >= float(phases[signal.phase_index]["time"])
+            elif signal.phase_index < 0 or signal.phase_index >= len(phases):
+                return False
+            elif signal.phase_elapsed >= signal.phase_durations[signal.phase_index]:
+                return False
+            valid_links = set(
+                range(
+                    len(
+                        self._intersections[
+                            intersection_id
+                        ].get_road_links()
+                    )
+                )
+            )
+            if (
+                len(set(signal.emergency_link_indices))
+                != len(signal.emergency_link_indices)
+                or any(
+                    isinstance(index, bool) or not isinstance(index, int)
+                    for index in signal.emergency_link_indices
+                )
+                or not set(signal.emergency_link_indices).issubset(valid_links)
+                or (not signal.emergency_active and signal.emergency_link_indices)
+                or (signal.emergency_active and not signal.emergency_link_indices)
+                or (
+                    signal.emergency_active
+                    and self._nearest_emergency_movement(intersection_id)
+                    != signal.emergency_link_indices
+                )
             ):
                 return False
 
@@ -656,6 +783,36 @@ class Simulator:
             for vehicle in self._finished_vehicles.values()
         ):
             return False
+        finished_ids = set(self._finished_vehicles)
+        if (
+            set(self._spawn_steps) != active_ids.union(finished_ids)
+            or set(self._finish_steps) != finished_ids
+            or any(
+                not isinstance(spawn_step, int)
+                or isinstance(spawn_step, bool)
+                or spawn_step < 0
+                or spawn_step > self._step
+                for spawn_step in self._spawn_steps.values()
+            )
+            or any(
+                not isinstance(finish_step, int)
+                or isinstance(finish_step, bool)
+                or finish_step < self._spawn_steps[vehicle_id]
+                or finish_step > self._step
+                for vehicle_id, finish_step in self._finish_steps.items()
+            )
+        ):
+            return False
+        if any(
+            not isinstance(intersection_id, str)
+            or intersection_id not in self._signals
+            or not isinstance(step, int)
+            or isinstance(step, bool)
+            or step < 0
+            or step > self._step
+            for intersection_id, step in self._phase_change_steps.items()
+        ):
+            return False
 
         pending_ids: set[str] = set()
         for pending in self._pending_spawns:
@@ -683,6 +840,17 @@ class Simulator:
             and (flow.end_time == -1 or flow.end_time >= flow.start_time)
             and flow.next_sequence >= 0
             and flow.template._check_rep()
+            and isinstance(flow.route, tuple)
+            and self._route_is_valid(flow.route)
+            and isinstance(flow.compatible_lanes, tuple)
+            and flow.compatible_lanes
+            and len(set(flow.compatible_lanes)) == len(flow.compatible_lanes)
+            and all(
+                isinstance(lane_index, int)
+                and not isinstance(lane_index, bool)
+                and 0 <= lane_index < len(self._lane_keys_by_road[flow.route[0]])
+                for lane_index in flow.compatible_lanes
+            )
             for flow in self._flows
         )
 
@@ -697,6 +865,7 @@ class Simulator:
             recorded, and due spawns are inserted or held pending.
         """
         assert self._check_rep()
+        self._refresh_emergency_signals()
         end_time = self._time + self._dt
         for lane_key, vehicles in tuple(self._lane_vehicles.items()):
             ordered = sorted(vehicles, key=lambda state: state.vehicle.position)
@@ -741,6 +910,7 @@ class Simulator:
         self._step += 1
         self._time = end_time
         self._advance_signals()
+        self._refresh_emergency_signals()
         self._schedule_due_spawns(self._time)
         self._release_pending_spawns()
         assert self._check_rep()
@@ -758,6 +928,389 @@ class Simulator:
         result = self._time
         assert self._check_rep()
         return result
+
+    def get_average_travel_time(self) -> float:
+        """Return the mean travel time of completed vehicles in seconds.
+
+        Args: None.
+        Returns: Mean completed-trip time, or zero when no trip is complete.
+        Raises: AssertionError if the simulator representation invariant fails.
+        Requires (pre): The simulator representation invariant holds.
+        Ensures (post): The returned value uses completed trips only.
+        """
+        assert self._check_rep()
+        if not self._finish_steps:
+            result = 0.0
+        else:
+            result = (
+                sum(
+                    (finish_step - self._spawn_steps[vehicle_id]) * self._dt
+                    for vehicle_id, finish_step in self._finish_steps.items()
+                )
+                / len(self._finish_steps)
+            )
+        assert self._check_rep()
+        return result
+
+    def get_unfinished_vehicle_count(self) -> int:
+        """Return the number of spawned vehicles that have not completed.
+
+        Args: None.
+        Returns: Number of active vehicles, excluding unspawned pending flows.
+        Raises: AssertionError if the simulator representation invariant fails.
+        Requires (pre): The simulator representation invariant holds.
+        Ensures (post): The returned count does not change simulator state.
+        """
+        assert self._check_rep()
+        result = len(self._active_vehicles)
+        assert self._check_rep()
+        return result
+
+    def _route_is_valid(self, route: tuple[str, ...]) -> bool:
+        """Return whether a flow route is connected and has usable lanes.
+
+        Args: route: Candidate sequence of road identifiers.
+        Returns: Whether each road and consecutive road link is valid.
+        Raises: None.
+        Requires (pre): Road and movement indexes are initialized.
+        Ensures (post): Simulator state is unchanged.
+        """
+        if not route or any(
+            road_id not in self._roads or not self._lane_keys_by_road[road_id]
+            for road_id in route
+        ):
+            return False
+        return all(
+            self._roads[start].end_intersection
+            == self._roads[end].start_intersection
+            and (
+                self._roads[start].end_intersection,
+                start,
+                end,
+            )
+            in self._movement_indices
+            for start, end in zip(route, route[1:])
+        )
+
+    @staticmethod
+    def _phase_request_kind(request: ActionRequest) -> str | None:
+        """Classify a structurally valid phase-changing request.
+
+        Args: request: Request to classify.
+        Returns: emergency, normal, or None for a non-phase request.
+        Raises: None.
+        Requires (pre): request is an ActionRequest.
+        Ensures (post): Request and simulator state are unchanged.
+        """
+        if (
+            request.name == "set_phase"
+            and len(request.args) == 2
+            and request.args[0] == request.intersection_id
+            and isinstance(request.args[1], str)
+        ):
+            return (
+                "emergency"
+                if request.args[1] == "EMERGENCY_GREEN"
+                else "normal"
+            )
+        if (
+            request.name in {"next_phase", "skip_phase"}
+            and len(request.args) == 1
+            and request.args[0] == request.intersection_id
+        ):
+            return "normal"
+        return None
+
+    @staticmethod
+    def _positive_action_number(value: object) -> float | None:
+        """Return a finite positive action number, or None for invalid input.
+
+        Args: value: Candidate seconds value.
+        Returns: A finite positive float, or None.
+        Raises: None.
+        Requires (pre): None.
+        Ensures (post): The result is finite and positive when present.
+        """
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        try:
+            result = float(value)
+        except OverflowError:
+            return None
+        if not isfinite(result) or result <= 0:
+            return None
+        return result
+
+    def _apply_phase_request(self, request: ActionRequest) -> bool:
+        """Apply one winning phase request if all phase rules permit it.
+
+        Args: request: The selected request for its intersection.
+        Returns: Whether the requested phase transition was applied.
+        Raises: None.
+        Requires (pre): request has a valid target intersection.
+        Ensures (post): At most one phase change is recorded for this step.
+        """
+        intersection_id = request.intersection_id
+        signal = self._signals[intersection_id]
+        if self._phase_change_steps.get(intersection_id) == self._step:
+            return False
+
+        kind = self._phase_request_kind(request)
+        if kind == "emergency":
+            movement_indices = self._nearest_emergency_movement(intersection_id)
+            if movement_indices is None:
+                return False
+            signal.emergency_active = True
+            signal.emergency_link_indices = movement_indices
+            self._phase_change_steps[intersection_id] = self._step
+            return True
+
+        if (
+            kind != "normal"
+            or signal.emergency_active
+            or signal.phase_elapsed < self._min_green
+        ):
+            return False
+        phases = self._intersections[intersection_id].traffic_light.lightphases
+        if not phases:
+            return False
+
+        if request.name == "set_phase":
+            phase_name = request.args[1]
+            phase_index = next(
+                (
+                    index
+                    for index, phase in enumerate(phases)
+                    if phase.get("name", f"PHASE_{index}") == phase_name
+                ),
+                None,
+            )
+            if phase_index is None:
+                return False
+        elif request.name == "next_phase":
+            phase_index = (signal.phase_index + 1) % len(phases)
+        else:
+            phase_index = (signal.phase_index + 2) % len(phases)
+
+        signal.phase_index = phase_index
+        signal.phase_elapsed = 0.0
+        self._phase_change_steps[intersection_id] = self._step
+        return True
+
+    def _apply_non_phase_request(self, request: ActionRequest) -> bool:
+        """Apply one extend, cycle, or reroute action when its input is valid.
+
+        Args: request: Non-phase request to apply.
+        Returns: Whether the requested state change was applied.
+        Raises: None.
+        Requires (pre): Request identifiers were validated by apply().
+        Ensures (post): Invalid actions leave simulator state unchanged.
+        """
+        intersection_id = request.intersection_id
+        signal = self._signals[intersection_id]
+        if request.name == "extend_green":
+            if len(request.args) != 2 or request.args[0] != intersection_id:
+                return False
+            seconds = self._positive_action_number(request.args[1])
+            if seconds is None or not signal.phase_durations:
+                return False
+            durations = list(signal.phase_durations)
+            durations[signal.phase_index] += seconds
+            if not isfinite(durations[signal.phase_index]):
+                return False
+            signal.phase_durations = tuple(durations)
+            return True
+
+        if request.name == "set_cycle":
+            if len(request.args) != 2 or request.args[0] != intersection_id:
+                return False
+            total_seconds = self._positive_action_number(request.args[1])
+            if total_seconds is None or not signal.phase_durations:
+                return False
+            cycle_length = sum(signal.phase_durations)
+            if not isfinite(cycle_length) or cycle_length <= 0:
+                return False
+            scale = total_seconds / cycle_length
+            durations = tuple(
+                duration * scale for duration in signal.phase_durations
+            )
+            if any(not isfinite(duration) or duration <= 0 for duration in durations):
+                return False
+            phase_elapsed = signal.phase_elapsed * scale
+            if not isfinite(phase_elapsed):
+                return False
+            signal.phase_durations = durations
+            signal.phase_elapsed = phase_elapsed
+            return True
+
+        if request.name == "reroute":
+            if (
+                len(request.args) != 2
+                or not isinstance(request.args[0], str)
+                or not isinstance(request.args[1], str)
+                or request.args[0] == request.args[1]
+                or not self._lane_keys_by_road[request.args[1]]
+            ):
+                return False
+            road_from, road_to = request.args
+            updated_routes = [
+                (
+                    flow,
+                    tuple(road_to if road_id == road_from else road_id for road_id in flow.route),
+                )
+                for flow in self._flows
+                if road_from in flow.route
+            ]
+            if not updated_routes or any(
+                not self._route_is_valid(route) for _, route in updated_routes
+            ):
+                return False
+            updates: list[tuple[_Flow, tuple[str, ...], tuple[int, ...]]] = []
+            for flow, route in updated_routes:
+                try:
+                    compatible_lanes = self._compatible_start_lanes(
+                        route, flow.template.length, "reroute"
+                    )
+                except ValueError:
+                    return False
+                updates.append((flow, route, compatible_lanes))
+
+            pending_updates: dict[int, _PendingSpawn] = {}
+            for pending in self._pending_spawns:
+                compatible_lanes = next(
+                    (
+                        lanes
+                        for flow, _, lanes in updates
+                        if self._flows[pending.flow_index] is flow
+                    ),
+                    None,
+                )
+                if (
+                    compatible_lanes is not None
+                    and pending.lane_index not in compatible_lanes
+                ):
+                    pending_updates[id(pending)] = replace(
+                        pending,
+                        lane_index=min(
+                            compatible_lanes,
+                            key=lambda lane_index: (
+                                abs(lane_index - pending.lane_index),
+                                lane_index,
+                            ),
+                        ),
+                    )
+            for flow, route, compatible_lanes in updates:
+                flow.route = route
+                flow.compatible_lanes = compatible_lanes
+            if pending_updates:
+                self._pending_spawns = [
+                    pending_updates.get(id(pending), pending)
+                    for pending in self._pending_spawns
+                ]
+            return True
+
+        return False
+
+    def apply(self, requests: list[ActionRequest]) -> list[Event]:
+        """Resolve and apply action requests for the current simulation step.
+
+        Emergency phase requests have priority. Otherwise the lowest rule index
+        wins among phase requests; supported non-phase actions can also apply.
+
+        Args: requests: Action requests produced for the current step.
+        Returns: One event per request in the original order.
+        Raises: ValueError for invalid requests, stale steps, or unknown ids;
+            AssertionError if the simulator representation invariant fails.
+        Requires (pre): The simulator representation invariant holds.
+        Ensures (post): At most one phase change applies per intersection/step;
+            losing and ignored requests have applied=False.
+        """
+        assert self._check_rep()
+        if not isinstance(requests, Sequence) or isinstance(
+            requests, (str, bytes, bytearray)
+        ):
+            raise ValueError("requests must be a sequence of ActionRequest values")
+        request_list = list(requests)
+        for request in request_list:
+            if not isinstance(request, ActionRequest) or not request._check_rep():
+                raise ValueError("requests must contain valid ActionRequest values")
+            if (
+                not isinstance(request.intersection_id, str)
+                or request.intersection_id not in self._signals
+            ):
+                raise ValueError(
+                    f"unknown intersection id: {request.intersection_id}"
+                )
+            if request.step != self._step:
+                raise ValueError(
+                    f"request step {request.step} does not match simulator step "
+                    f"{self._step}"
+                )
+            if not isinstance(request.name, str):
+                raise ValueError("request action name must be a string")
+            if request.name in {
+                "set_phase",
+                "next_phase",
+                "skip_phase",
+                "extend_green",
+                "set_cycle",
+            } and request.args:
+                target = request.args[0]
+                if isinstance(target, str) and target not in self._signals:
+                    raise ValueError(f"unknown intersection id: {target}")
+            if request.name == "reroute" and len(request.args) == 2:
+                for road_id in request.args:
+                    if isinstance(road_id, str) and road_id not in self._roads:
+                        raise ValueError(f"unknown road id: {road_id}")
+
+        grouped: dict[str, list[tuple[int, ActionRequest]]] = {}
+        for index, request in enumerate(request_list):
+            grouped.setdefault(request.intersection_id, []).append((index, request))
+        applied = [False] * len(request_list)
+
+        for intersection_id, entries in grouped.items():
+            ordered = sorted(
+                entries, key=lambda entry: (entry[1].rule_index, entry[0])
+            )
+            emergency_entries = [
+                entry
+                for entry in ordered
+                if self._phase_request_kind(entry[1]) == "emergency"
+            ]
+            phase_entries = [
+                entry
+                for entry in ordered
+                if self._phase_request_kind(entry[1]) is not None
+            ]
+            if emergency_entries:
+                winner = emergency_entries[0]
+                applied[winner[0]] = self._apply_phase_request(winner[1])
+            elif phase_entries:
+                winner = phase_entries[0]
+                applied[winner[0]] = self._apply_phase_request(winner[1])
+
+            seen_non_phase: set[str] = set()
+            for index, request in ordered:
+                if request.name not in {"extend_green", "set_cycle", "reroute"}:
+                    continue
+                if request.name in seen_non_phase:
+                    continue
+                seen_non_phase.add(request.name)
+                applied[index] = self._apply_non_phase_request(request)
+
+        events = [
+            Event(
+                step=request.step,
+                intersection_id=request.intersection_id,
+                rule_id=request.rule_id,
+                action_name=request.name,
+                args=request.args,
+                applied=applied[index],
+            )
+            for index, request in enumerate(request_list)
+        ]
+        assert self._check_rep()
+        return events
 
     def set_tl_phase(self, intersection_id: str, phase_id: int) -> None:
         """Set an intersection's current signal phase by zero-based index.
@@ -828,7 +1381,8 @@ class Simulator:
         Raises: ValueError if intersection_id is unknown; AssertionError if the
             simulator representation invariant fails.
         Requires (pre): The simulator representation invariant holds.
-        Ensures (post): Telemetry maps are read-only and simulation is unchanged.
+        Ensures (post): Telemetry maps are read-only; active emergency signals
+            report phase_id -1 and simulation is unchanged.
         """
         assert self._check_rep()
         if not isinstance(intersection_id, str) or intersection_id not in self._signals:
@@ -866,14 +1420,16 @@ class Simulator:
             step=self._step,
             time_of_day=(self._start_hour + self._time / 3600.0) % 24.0,
             intersection_id=intersection_id,
-            phase_id=signal.phase_index,
+            phase_id=-1 if signal.emergency_active else signal.phase_index,
             phase_name=self._phase_name(intersection_id),
-            phase_time=signal.phase_elapsed,
+            phase_time=0.0 if signal.emergency_active else signal.phase_elapsed,
             lane_waiting=lane_waiting,
             road_vehicle_count=road_vehicle_count,
             road_avg_speed=road_avg_speed,
             road_density=road_density,
-            emergency_near=False,
+            emergency_near=(
+                self._nearest_emergency_movement(intersection_id) is not None
+            ),
         )
         assert self._check_rep()
         return record

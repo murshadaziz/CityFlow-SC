@@ -87,10 +87,11 @@ class TelemetryRecord:
     """Immutable snapshot of network telemetry for one intersection.
 
     AF: Represents the values of one telemetry sample.
-    RI: Count and metric maps are read-only copies; numeric values are valid.
+    RI: Count and metric maps are read-only copies; numeric values are valid;
+        phase_id -1 is reserved for an active emergency phase.
     Args: The telemetry fields listed in the dataclass signature.
     Returns: A frozen telemetry snapshot.
-    Raises: ValueError for negative values or invalid time_of_day.
+    Raises: ValueError for invalid values or an emergency phase without proximity.
     Requires (pre): Mapping fields contain string keys and numeric values.
     Ensures (post): Mapping inputs are copied and exposed read-only.
     """
@@ -136,7 +137,15 @@ class TelemetryRecord:
         _require_nonnegative_number(self.time_of_day, "time_of_day")
         if self.time_of_day >= 24:
             raise ValueError("time_of_day must be in [0, 24)")
-        _require_nonnegative_int(self.phase_id, "phase_id")
+        if not isinstance(self.emergency_near, bool):
+            raise ValueError("emergency_near must be a boolean")
+        if (
+            isinstance(self.phase_id, bool)
+            or not isinstance(self.phase_id, int)
+            or self.phase_id < -1
+            or (self.phase_id == -1 and not self.emergency_near)
+        ):
+            raise ValueError("phase_id must be non-negative or -1 for an emergency")
         _require_nonnegative_number(self.phase_time, "phase_time")
 
         for field in ("lane_waiting", "road_vehicle_count"):
@@ -161,8 +170,12 @@ class TelemetryRecord:
             _is_nonnegative_int(self.step)
             and _is_nonnegative_number(self.time_of_day)
             and self.time_of_day < 24
-            and _is_nonnegative_int(self.phase_id)
+            and isinstance(self.phase_id, int)
+            and not isinstance(self.phase_id, bool)
+            and self.phase_id >= -1
+            and (self.phase_id != -1 or self.emergency_near)
             and _is_nonnegative_number(self.phase_time)
+            and isinstance(self.emergency_near, bool)
             and all(
                 isinstance(key, str) and _is_nonnegative_int(value)
                 for field in (self.lane_waiting, self.road_vehicle_count)
