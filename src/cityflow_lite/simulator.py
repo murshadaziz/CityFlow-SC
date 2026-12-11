@@ -8,6 +8,7 @@ from pathlib import Path
 import random
 from types import MappingProxyType
 
+from .dto import TelemetryRecord
 from .roadnet import Lane, RoadNet
 from .vehicle import Vehicle, next_speed
 
@@ -53,20 +54,28 @@ class _VehicleState:
     lane_key: tuple[str, int]
 
 
-class Simulator:
-    """Simulate scheduled vehicles moving along fixed road routes.
+@dataclass(slots=True)
+class _SignalState:
+    """Current fixed-time phase and elapsed phase time for one intersection."""
 
-    AF: Represents simulation time, flow schedules, pending vehicles, active
-    vehicles positioned on lanes, and completed vehicles.
+    phase_index: int = 0
+    phase_elapsed: float = 0.0
+
+
+class Simulator:
+    """Simulate scheduled vehicles, fixed-time signals, and road movement.
+
+    AF: Represents simulation time, signal phases, flow schedules, pending
+    vehicles, active vehicles positioned on lanes, and completed vehicles.
     RI: Every active vehicle occurs in exactly one lane; lane capacities and
-    bumper separation hold; each vehicle follows a valid route; flow schedules
-    and simulation time are finite and non-negative.
+    bumper separation hold; each vehicle follows a valid route; signal phases
+    and flow schedules are valid; simulation time is finite and non-negative.
     Vehicle.position is its front-bumper distance from the road start.
 
     Args: roadnet: Valid immutable road network.
     flows: CityFlow-style flow objects or a path to a JSON array of flows.
-    config: Simulation settings or a path to a JSON object; interval and seed
-        default to 1.0 seconds and zero.
+    config: Simulation settings or a path to a JSON object; interval, start_hour,
+        and seed default to 1.0 seconds, 6.0 hours, and zero.
     Returns: An initialized simulator with time zero.
     Raises: ValueError for invalid configuration, flows, or unsupported initial
         lane occupancy; OSError if a JSON input file cannot be read.
@@ -89,6 +98,9 @@ class Simulator:
         self._dt = self._number(config_data.get("interval", 1.0), "config.interval")
         if self._dt <= 0:
             raise ValueError("config.interval must be positive")
+        self._start_hour = self._number(
+            config_data.get("start_hour", 6.0), "config.start_hour"
+        )
         seed = config_data.get("seed", 0)
         if isinstance(seed, bool) or not isinstance(seed, int):
             raise ValueError("config.seed must be an integer")
@@ -96,6 +108,19 @@ class Simulator:
         self._time = 0.0
         self._step = 0
         self._roads = roadnet.get_roads()
+        self._intersections = roadnet.get_intersections()
+        self._signals = {
+            intersection_id: _SignalState()
+            for intersection_id in self._intersections
+        }
+        movement_indices: dict[tuple[str, str, str], list[int]] = {}
+        for intersection_id, intersection in self._intersections.items():
+            for link_index, link in enumerate(intersection.get_road_links()):
+                key = (intersection_id, link.start_road, link.end_road)
+                movement_indices.setdefault(key, []).append(link_index)
+        self._movement_indices = {
+            key: tuple(indices) for key, indices in movement_indices.items()
+        }
         self._lane_definitions: dict[tuple[str, int], Lane] = {}
         self._lane_keys_by_road: dict[str, tuple[tuple[str, int], ...]] = {}
         self._lane_id_to_key: dict[str, tuple[str, int]] = {}
@@ -219,11 +244,6 @@ class Simulator:
         Requires (pre): The road network and lane indexes are initialized.
         Ensures (post): Every flow route follows existing road links.
         """
-        links = {
-            (link.start_road, link.end_road)
-            for intersection in self._roadnet.get_intersections().values()
-            for link in intersection.get_road_links()
-        }
         parsed: list[_Flow] = []
         for flow_index, raw_flow in enumerate(flow_data):
             field = f"flows[{flow_index}]"
@@ -242,7 +262,11 @@ class Simulator:
                 if not self._lane_keys_by_road[road_id]:
                     raise ValueError(f"{field}.route road {road_id!r} has no lanes")
             for start, end in zip(route_ids, route_ids[1:]):
-                if (start, end) not in links:
+                intersection_id = self._roads[start].end_intersection
+                if (
+                    self._roads[end].start_intersection != intersection_id
+                    or (intersection_id, start, end) not in self._movement_indices
+                ):
                     raise ValueError(
                         f"{field}.route has no road link from {start!r} to {end!r}"
                     )
@@ -421,6 +445,68 @@ class Simulator:
                 return False
         return True
 
+    def _link_is_open(self, start_road: str, end_road: str) -> bool:
+        """Return whether the current phase permits a road-link crossing.
+
+        Args: start_road: Road the vehicle is leaving.
+        end_road: Next road in its route.
+        Returns: Whether at least one matching link is open at this time.
+        Raises: None.
+        Requires (pre): The road pair is a validated route movement.
+        Ensures (post): Signal state is unchanged.
+        """
+        intersection_id = self._roads[start_road].end_intersection
+        indices = self._movement_indices.get(
+            (intersection_id, start_road, end_road), ()
+        )
+        if not indices:
+            return False
+        phases = self._intersections[intersection_id].traffic_light.lightphases
+        if not phases:
+            return True
+        phase = phases[self._signals[intersection_id].phase_index]
+        available = phase["availableRoadLinks"]
+        return any(index in available for index in indices)
+
+    def _advance_signals(self) -> None:
+        """Advance each signal by one step, carrying time across phase changes.
+
+        Args: None.
+        Returns: None.
+        Raises: None.
+        Requires (pre): Every signal state references an intersection phase.
+        Ensures (post): Phase elapsed time is less than the active phase duration.
+        """
+        for intersection_id, state in self._signals.items():
+            phases = self._intersections[intersection_id].traffic_light.lightphases
+            if not phases:
+                continue
+            state.phase_elapsed += self._dt
+            while True:
+                duration = float(phases[state.phase_index]["time"])
+                if state.phase_elapsed + _TIME_EPSILON < duration:
+                    break
+                state.phase_elapsed = max(0.0, state.phase_elapsed - duration)
+                state.phase_index = (state.phase_index + 1) % len(phases)
+
+    def _phase_name(self, intersection_id: str) -> str:
+        """Return the active phase's configured name or a stable fallback.
+
+        Args: intersection_id: Identifier of the signal's intersection.
+        Returns: Phase name, or UNSIGNALIZED / PHASE_<index>.
+        Raises: None.
+        Requires (pre): intersection_id is a known intersection id.
+        Ensures (post): Signal state is unchanged.
+        """
+        phases = self._intersections[intersection_id].traffic_light.lightphases
+        if not phases:
+            return "UNSIGNALIZED"
+        phase = phases[self._signals[intersection_id].phase_index]
+        name = phase.get("name")
+        if isinstance(name, str):
+            return name
+        return f"PHASE_{self._signals[intersection_id].phase_index}"
+
     def _release_pending_spawns(self) -> None:
         """Insert due vehicles wherever their chosen start lane has room.
 
@@ -473,6 +559,9 @@ class Simulator:
             return
 
         next_road_id = state.route[state.route_index + 1]
+        if not self._link_is_open(road_id, next_road_id):
+            state.vehicle = replace(state.vehicle, position=lane_length, speed=0.0)
+            return
         next_lanes = self._lane_keys_by_road[next_road_id]
         next_lane_index = lane_index % len(next_lanes)
         next_lane_key = next_lanes[next_lane_index]
@@ -502,6 +591,7 @@ class Simulator:
             not self._roadnet._check_rep()
             or not isfinite(self._dt)
             or self._dt <= 0
+            or not isfinite(self._start_hour)
             or not isfinite(self._time)
             or self._time < 0
             or not isinstance(self._step, int)
@@ -515,6 +605,21 @@ class Simulator:
         }
         if set(self._lane_vehicles) != expected_lane_keys:
             return False
+        if set(self._signals) != set(self._intersections):
+            return False
+        for intersection_id, signal in self._signals.items():
+            phases = self._intersections[intersection_id].traffic_light.lightphases
+            if not phases:
+                if signal.phase_index != 0 or signal.phase_elapsed != 0:
+                    return False
+            elif (
+                signal.phase_index < 0
+                or signal.phase_index >= len(phases)
+                or not isfinite(signal.phase_elapsed)
+                or signal.phase_elapsed < 0
+                or signal.phase_elapsed >= float(phases[signal.phase_index]["time"])
+            ):
+                return False
 
         active_ids: set[str] = set()
         for lane_key, vehicles in self._lane_vehicles.items():
@@ -635,6 +740,7 @@ class Simulator:
 
         self._step += 1
         self._time = end_time
+        self._advance_signals()
         self._schedule_due_spawns(self._time)
         self._release_pending_spawns()
         assert self._check_rep()
@@ -652,6 +758,125 @@ class Simulator:
         result = self._time
         assert self._check_rep()
         return result
+
+    def set_tl_phase(self, intersection_id: str, phase_id: int) -> None:
+        """Set an intersection's current signal phase by zero-based index.
+
+        Args: intersection_id: Signal intersection to update.
+        phase_id: Zero-based index of the selected phase.
+        Returns: None.
+        Raises: ValueError for an unknown intersection or invalid phase index;
+            AssertionError if the simulator representation invariant fails.
+        Requires (pre): The simulator representation invariant holds.
+        Ensures (post): The selected phase is active with elapsed time zero.
+        """
+        assert self._check_rep()
+        if not isinstance(intersection_id, str) or intersection_id not in self._signals:
+            raise ValueError(f"unknown intersection id: {intersection_id}")
+        phases = self._intersections[intersection_id].traffic_light.lightphases
+        if (
+            isinstance(phase_id, bool)
+            or not isinstance(phase_id, int)
+            or phase_id < 0
+            or phase_id >= len(phases)
+        ):
+            raise ValueError(f"invalid phase id for intersection {intersection_id!r}")
+        signal = self._signals[intersection_id]
+        signal.phase_index = phase_id
+        signal.phase_elapsed = 0.0
+        assert self._check_rep()
+
+    def set_phase(self, intersection_id: str, phase_name: str) -> None:
+        """Set an intersection's phase by configured name.
+
+        Args: intersection_id: Signal intersection to update.
+        phase_name: Configured phase name or PHASE_<index> fallback.
+        Returns: None.
+        Raises: ValueError for an unknown intersection or phase name;
+            AssertionError if the simulator representation invariant fails.
+        Requires (pre): The simulator representation invariant holds.
+        Ensures (post): The selected phase is active with elapsed time zero.
+        """
+        assert self._check_rep()
+        if not isinstance(intersection_id, str) or intersection_id not in self._signals:
+            raise ValueError(f"unknown intersection id: {intersection_id}")
+        if not isinstance(phase_name, str):
+            raise ValueError("phase_name must be a string")
+        phases = self._intersections[intersection_id].traffic_light.lightphases
+        phase_index = next(
+            (
+                index
+                for index, phase in enumerate(phases)
+                if phase.get("name", f"PHASE_{index}") == phase_name
+            ),
+            None,
+        )
+        if phase_index is None:
+            raise ValueError(
+                f"unknown phase {phase_name!r} for intersection {intersection_id!r}"
+            )
+        signal = self._signals[intersection_id]
+        signal.phase_index = phase_index
+        signal.phase_elapsed = 0.0
+        assert self._check_rep()
+
+    def telemetry(self, intersection_id: str) -> TelemetryRecord:
+        """Return this intersection's state with network-wide traffic metrics.
+
+        Args: intersection_id: Intersection whose current signal state is reported.
+        Returns: Immutable telemetry with all lane and road metrics.
+        Raises: ValueError if intersection_id is unknown; AssertionError if the
+            simulator representation invariant fails.
+        Requires (pre): The simulator representation invariant holds.
+        Ensures (post): Telemetry maps are read-only and simulation is unchanged.
+        """
+        assert self._check_rep()
+        if not isinstance(intersection_id, str) or intersection_id not in self._signals:
+            raise ValueError(f"unknown intersection id: {intersection_id}")
+
+        lane_waiting = dict(self.get_lane_waiting_vehicle_count())
+        road_vehicle_count: dict[str, int] = {}
+        road_avg_speed: dict[str, float] = {}
+        road_density: dict[str, float] = {}
+        for road_id, lane_keys in self._lane_keys_by_road.items():
+            road_vehicles = [
+                state
+                for lane_key in lane_keys
+                for state in self._lane_vehicles[lane_key]
+            ]
+            road_vehicle_count[road_id] = len(road_vehicles)
+            road_avg_speed[road_id] = (
+                sum(state.vehicle.speed for state in road_vehicles)
+                / len(road_vehicles)
+                if road_vehicles
+                else 0.0
+            )
+            road_length = sum(
+                self._lane_definitions[lane_key].get_length()
+                for lane_key in lane_keys
+            )
+            road_density[road_id] = (
+                sum(state.vehicle.length for state in road_vehicles) / road_length
+                if road_length > 0
+                else 0.0
+            )
+
+        signal = self._signals[intersection_id]
+        record = TelemetryRecord(
+            step=self._step,
+            time_of_day=(self._start_hour + self._time / 3600.0) % 24.0,
+            intersection_id=intersection_id,
+            phase_id=signal.phase_index,
+            phase_name=self._phase_name(intersection_id),
+            phase_time=signal.phase_elapsed,
+            lane_waiting=lane_waiting,
+            road_vehicle_count=road_vehicle_count,
+            road_avg_speed=road_avg_speed,
+            road_density=road_density,
+            emergency_near=False,
+        )
+        assert self._check_rep()
+        return record
 
     def get_lane_vehicle_count(self) -> Mapping[str, int]:
         """Return the number of active vehicles on each lane.

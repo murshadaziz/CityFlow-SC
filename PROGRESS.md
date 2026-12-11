@@ -7,7 +7,7 @@
 - [x] Task 4: Recursive routing
 - [x] Task 5: Vehicles and car-following
 - [x] Task 6a: Simulator, spawning and movement
-- [ ] Task 6b: Simulator, signals and telemetry
+- [x] Task 6b: Simulator, signals and telemetry
 - [ ] Task 6c: Simulator, actions, conflicts, emergency, travel time
 - [ ] Task 7: Grammar and parser generation
 - [ ] Task 8: AST, visitor, error handling
