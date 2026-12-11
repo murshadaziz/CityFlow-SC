@@ -6,7 +6,7 @@
 - [x] Task 3b: Road network JSON loader and sample grid
 - [x] Task 4: Recursive routing
 - [x] Task 5: Vehicles and car-following
-- [ ] Task 6a: Simulator, spawning and movement
+- [x] Task 6a: Simulator, spawning and movement
 - [ ] Task 6b: Simulator, signals and telemetry
 - [ ] Task 6c: Simulator, actions, conflicts, emergency, travel time
 - [ ] Task 7: Grammar and parser generation
