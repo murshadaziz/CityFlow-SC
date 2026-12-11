@@ -6,12 +6,12 @@
 - [x] Task 3b: Road network JSON loader and sample grid
 - [x] Task 4: Recursive routing
 - [x] Task 5: Vehicles and car-following
-- [ ] Task 6a: DSL grammar
-- [ ] Task 6b: DSL parser
-- [ ] Task 6c: DSL evaluator
-- [ ] Task 7: Policy validation
-- [ ] Task 8: Conflict resolution
-- [ ] Task 9: Runtime
+- [ ] Task 6a: Simulator, spawning and movement
+- [ ] Task 6b: Simulator, signals and telemetry
+- [ ] Task 6c: Simulator, actions, conflicts, emergency, travel time
+- [ ] Task 7: Grammar and parser generation
+- [ ] Task 8: AST, visitor, error handling
+- [ ] Task 9: Interpreter
 - [ ] Task 10: Policy file
 - [ ] Task 11: Shared state and workers
 - [ ] Task 12: Demo

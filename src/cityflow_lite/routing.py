@@ -1,6 +1,6 @@
 """Recursive depth-first routing over road-link graphs."""
 
-from cityflow_lite.roadnet import RoadNet
+from .roadnet import RoadNet
 
 
 class NoRouteError(Exception):
