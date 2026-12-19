@@ -13,7 +13,7 @@
 - [x] Task 8: AST, visitor, error handling
 - [x] Task 9: Interpreter
 - [x] Task 10: Policy file
-- [ ] Task 11: Shared state and workers
+- [x] Task 11: Shared state and workers
 - [ ] Task 12: Demo
 - [ ] Task 13a: UML and architecture docs
 - [ ] Task 13b: Thread safety doc
