@@ -9,11 +9,11 @@
 - [x] Task 6a: Simulator, spawning and movement
 - [x] Task 6b: Simulator, signals and telemetry
 - [x] Task 6c: Simulator, actions, conflicts, emergency, travel time
-- [ ] Task 7: Grammar and parser generation
-- [ ] Task 8: AST, visitor, error handling
-- [ ] Task 9: Interpreter
-- [ ] Task 10: Policy file
-- [ ] Task 11: Shared state and workers
+- [x] Task 7: Grammar and parser generation
+- [x] Task 8: AST, visitor, error handling
+- [x] Task 9: Interpreter
+- [x] Task 10: Policy file
+- [x] Task 11: Shared state and workers
 - [ ] Task 12: Demo
 - [ ] Task 13a: UML and architecture docs
 - [ ] Task 13b: Thread safety doc
