@@ -10,7 +10,7 @@
 - [x] Task 6b: Simulator, signals and telemetry
 - [x] Task 6c: Simulator, actions, conflicts, emergency, travel time
 - [x] Task 7: Grammar and parser generation
-- [ ] Task 8: AST, visitor, error handling
+- [x] Task 8: AST, visitor, error handling
 - [ ] Task 9: Interpreter
 - [ ] Task 10: Policy file
 - [ ] Task 11: Shared state and workers
