@@ -12,7 +12,7 @@
 - [x] Task 7: Grammar and parser generation
 - [x] Task 8: AST, visitor, error handling
 - [x] Task 9: Interpreter
-- [ ] Task 10: Policy file
+- [x] Task 10: Policy file
 - [ ] Task 11: Shared state and workers
 - [ ] Task 12: Demo
 - [ ] Task 13a: UML and architecture docs
