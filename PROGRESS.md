@@ -14,7 +14,7 @@
 - [x] Task 9: Interpreter
 - [x] Task 10: Policy file
 - [x] Task 11: Shared state and workers
-- [ ] Task 12: Demo
+- [x] Task 12: Demo
 - [ ] Task 13a: UML and architecture docs
 - [ ] Task 13b: Thread safety doc
 - [ ] Task 13c: Concept mapping and bug log
