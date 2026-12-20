@@ -316,6 +316,8 @@ textarea {
   letter-spacing: 0.04em;
   color: var(--c-30-ink);
   cursor: pointer;
+  white-space: nowrap;
+  flex: 0 0 auto;
   transition: background-color var(--dur-fast) var(--ease-spring), border-color var(--dur-fast) var(--ease-spring), transform var(--dur-fast) var(--ease-spring), color var(--dur-fast) var(--ease-spring);
 }
 
@@ -337,6 +339,20 @@ textarea {
   background: var(--c-10-wash);
   border-color: var(--c-10-border);
   color: var(--c-10-accent);
+}
+
+.ctrl-btn.emg-btn {
+  padding: 0 10px;
+  border-color: rgba(212, 93, 93, 0.5);
+  color: #E89C9C;
+  background: transparent;
+  box-shadow: none;
+}
+
+.ctrl-btn.emg-btn:hover {
+  background: var(--c-crimson-wash);
+  border-color: var(--c-crimson);
+  color: #F4C0C0;
 }
 
 /* Primary 10% Focal CTA (magnetic pull applied via transform in JS) */
@@ -770,6 +786,12 @@ textarea:focus-visible {
   opacity: 1;
 }
 
+.rule-row.is-noop {
+  border-left-color: #4F5969;
+  background: rgba(138, 147, 162, 0.05);
+  opacity: 0.82;
+}
+
 .rule-row.is-applied {
   border-left-color: var(--c-10-accent);
   background: rgba(46, 189, 133, 0.09);
@@ -862,6 +884,10 @@ textarea:focus-visible {
 
 .tag-applied {
   color: var(--c-10-accent);
+}
+
+.tag-noop {
+  color: var(--c-30-muted);
 }
 
 .tag-hold {
@@ -1120,6 +1146,12 @@ textarea:focus-visible {
 
 .stream-badge-ok {
   color: var(--c-10-accent);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+}
+
+.stream-badge-noop {
+  color: var(--c-30-muted);
   font-size: 9px;
   letter-spacing: 0.08em;
 }

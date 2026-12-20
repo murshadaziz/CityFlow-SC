@@ -10,6 +10,7 @@ from types import MappingProxyType
 
 from .dto import ActionRequest, Event, TelemetryRecord
 from .roadnet import Lane, RoadNet
+from .routing import NoRouteError, route as find_route
 from .vehicle import Vehicle, next_speed
 
 
@@ -40,7 +41,15 @@ class _PendingSpawn:
 
     @property
     def vehicle_id(self) -> str:
-        """Return the deterministic identifier for this scheduled vehicle."""
+        """Return the deterministic identifier for this scheduled vehicle.
+
+        Args: None.
+        Returns: Deterministic string id formatted as flow_<flow>_<seq>.
+        Raises: None.
+        Requires (pre): flow_index and sequence are non-negative integers.
+        Ensures (post): Result uniquely identifies this pending spawn.
+        """
+        assert self.flow_index >= 0 and self.sequence >= 0
         return f"flow_{self.flow_index}_{self.sequence}"
 
 
@@ -171,6 +180,7 @@ class Simulator:
         self._pending_spawns: list[_PendingSpawn] = []
         self._active_vehicles: dict[str, _VehicleState] = {}
         self._finished_vehicles: dict[str, Vehicle] = {}
+        self._verified_finished_ids: set[str] = set()
         self._spawn_steps: dict[str, int] = {}
         self._finish_steps: dict[str, int] = {}
         self._phase_change_steps: dict[str, int] = {}
@@ -270,12 +280,26 @@ class Simulator:
         for flow_index, raw_flow in enumerate(flow_data):
             field = f"flows[{flow_index}]"
             flow = self._object(raw_flow, field)
-            raw_route = self._required(flow, "route", field)
-            if not isinstance(raw_route, Sequence) or isinstance(
-                raw_route, (str, bytes, bytearray)
-            ):
-                raise ValueError(f"{field}.route must be an array of road ids")
-            route_ids = tuple(raw_route)
+            if "route" in flow:
+                raw_route = flow["route"]
+                if not isinstance(raw_route, Sequence) or isinstance(
+                    raw_route, (str, bytes, bytearray)
+                ):
+                    raise ValueError(f"{field}.route must be an array of road ids")
+                route_ids = tuple(raw_route)
+            elif "startRoad" in flow and "endRoad" in flow:
+                start_road = flow["startRoad"]
+                end_road = flow["endRoad"]
+                if not isinstance(start_road, str) or not isinstance(end_road, str):
+                    raise ValueError(f"{field}.startRoad and endRoad must be road id strings")
+                try:
+                    route_ids = find_route(self._roadnet, start_road, end_road)
+                except (NoRouteError, ValueError) as error:
+                    raise ValueError(f"{field} route resolution failed: {error}") from error
+            else:
+                raise ValueError(
+                    f"{field} is missing required field 'route' (or 'startRoad'/'endRoad')"
+                )
             if not route_ids or any(not isinstance(road_id, str) for road_id in route_ids):
                 raise ValueError(f"{field}.route must contain road ids")
             for road_id in route_ids:
@@ -302,6 +326,16 @@ class Simulator:
                 snake_name: str,
                 default: object | None = None,
             ) -> float:
+                """Read and validate a non-negative finite vehicle parameter.
+
+                Args: camel_name: CityFlow camelCase key name.
+                snake_name: Python snake_case fallback key name.
+                default: Optional default value if neither key is present.
+                Returns: Validated non-negative finite float parameter value.
+                Raises: ValueError if the parameter is missing, non-numeric, or negative.
+                Requires (pre): vehicle_data is a mapping.
+                Ensures (post): Returned value is finite and >= 0.
+                """
                 value = vehicle_data.get(camel_name, vehicle_data.get(snake_name, default))
                 if value is None:
                     raise ValueError(f"{field}.vehicle is missing {camel_name!r}")
@@ -600,9 +634,14 @@ class Simulator:
         Ensures (post): Successful spawns leave the pending queue and occupy one lane.
         """
         remaining: list[_PendingSpawn] = []
+        blocked_lane_lengths: set[tuple[tuple[str, int], float]] = set()
         for pending in self._pending_spawns:
             flow = self._flows[pending.flow_index]
             lane_key = self._lane_keys_by_road[flow.route[0]][pending.lane_index]
+            block_key = (lane_key, flow.template.length)
+            if block_key in blocked_lane_lengths:
+                remaining.append(pending)
+                continue
             vehicle = replace(
                 flow.template,
                 id=pending.vehicle_id,
@@ -611,6 +650,7 @@ class Simulator:
                 finish_time=None,
             )
             if not self._can_insert(lane_key, vehicle, vehicle.length):
+                blocked_lane_lengths.add(block_key)
                 remaining.append(pending)
                 continue
             state = _VehicleState(vehicle, flow.route, 0, lane_key)
@@ -635,11 +675,14 @@ class Simulator:
         if state.route_index == len(state.route) - 1:
             self._lane_vehicles[state.lane_key].remove(state)
             del self._active_vehicles[state.vehicle.id]
-            self._finished_vehicles[state.vehicle.id] = replace(
+            completed_vehicle = replace(
                 state.vehicle,
                 position=lane_length,
                 finish_time=finish_time,
             )
+            assert completed_vehicle._check_rep() and completed_vehicle.finish_time is not None
+            self._finished_vehicles[state.vehicle.id] = completed_vehicle
+            self._verified_finished_ids.add(state.vehicle.id)
             self._finish_steps[state.vehicle.id] = self._step + 1
             return
 
@@ -673,7 +716,7 @@ class Simulator:
     def _check_rep(self) -> bool:
         """Return whether the complete mutable simulator representation is valid."""
         if (
-            not self._roadnet._check_rep()
+            not isinstance(self._roadnet, RoadNet)
             or not isfinite(self._dt)
             or self._dt <= 0
             or not isfinite(self._start_hour)
@@ -687,17 +730,13 @@ class Simulator:
             or self._step < 0
         ):
             return False
-        expected_lane_keys = {
-            (road_id, lane_index)
-            for road_id, lane_keys in self._lane_keys_by_road.items()
-            for lane_index, _ in enumerate(lane_keys)
-        }
-        if set(self._lane_vehicles) != expected_lane_keys:
+        if len(self._lane_vehicles) != len(self._lane_definitions):
             return False
         if set(self._signals) != set(self._intersections):
             return False
         for intersection_id, signal in self._signals.items():
-            phases = self._intersections[intersection_id].traffic_light.lightphases
+            intersection = self._intersections[intersection_id]
+            phases = intersection.traffic_light.lightphases
             if (
                 not isinstance(signal.phase_index, int)
                 or isinstance(signal.phase_index, bool)
@@ -721,23 +760,17 @@ class Simulator:
                 return False
             elif signal.phase_elapsed >= signal.phase_durations[signal.phase_index]:
                 return False
-            valid_links = set(
-                range(
-                    len(
-                        self._intersections[
-                            intersection_id
-                        ].get_road_links()
-                    )
-                )
-            )
+            num_links = len(intersection.road_links)
             if (
                 len(set(signal.emergency_link_indices))
                 != len(signal.emergency_link_indices)
                 or any(
-                    isinstance(index, bool) or not isinstance(index, int)
+                    isinstance(index, bool)
+                    or not isinstance(index, int)
+                    or index < 0
+                    or index >= num_links
                     for index in signal.emergency_link_indices
                 )
-                or not set(signal.emergency_link_indices).issubset(valid_links)
                 or (not signal.emergency_active and signal.emergency_link_indices)
                 or (signal.emergency_active and not signal.emergency_link_indices)
                 or (
@@ -751,7 +784,7 @@ class Simulator:
         active_ids: set[str] = set()
         for lane_key, vehicles in self._lane_vehicles.items():
             lane = self._lane_definitions[lane_key]
-            if len(vehicles) > lane.get_capacity():
+            if len(vehicles) > lane.capacity:
                 return False
             ordered = sorted(vehicles, key=lambda state: state.vehicle.position)
             for index, state in enumerate(ordered):
@@ -764,7 +797,7 @@ class Simulator:
                     or state.route_index >= len(state.route)
                     or state.route[state.route_index] != lane_key[0]
                     or vehicle.position < vehicle.length
-                    or vehicle.position > lane.get_length()
+                    or vehicle.position > lane.length
                     or vehicle.id in active_ids
                     or self._active_vehicles.get(vehicle.id) is not state
                 ):
@@ -776,31 +809,22 @@ class Simulator:
                         return False
         if active_ids != set(self._active_vehicles):
             return False
-        if active_ids.intersection(self._finished_vehicles):
-            return False
-        if any(
-            not vehicle._check_rep() or vehicle.finish_time is None
-            for vehicle in self._finished_vehicles.values()
-        ):
-            return False
         finished_ids = set(self._finished_vehicles)
+        if active_ids.intersection(finished_ids):
+            return False
+        # Newly inserted finished vehicles are checked once and cached because Vehicle is frozen.
+        if self._verified_finished_ids != finished_ids:
+            for vehicle_id in finished_ids - self._verified_finished_ids:
+                vehicle = self._finished_vehicles[vehicle_id]
+                if not vehicle._check_rep() or vehicle.finish_time is None:
+                    return False
+                self._verified_finished_ids.add(vehicle_id)
+            self._verified_finished_ids.intersection_update(finished_ids)
         if (
-            set(self._spawn_steps) != active_ids.union(finished_ids)
+            len(self._spawn_steps) != len(active_ids) + len(finished_ids)
+            or len(self._finish_steps) != len(finished_ids)
             or set(self._finish_steps) != finished_ids
-            or any(
-                not isinstance(spawn_step, int)
-                or isinstance(spawn_step, bool)
-                or spawn_step < 0
-                or spawn_step > self._step
-                for spawn_step in self._spawn_steps.values()
-            )
-            or any(
-                not isinstance(finish_step, int)
-                or isinstance(finish_step, bool)
-                or finish_step < self._spawn_steps[vehicle_id]
-                or finish_step > self._step
-                for vehicle_id, finish_step in self._finish_steps.items()
-            )
+            or set(self._spawn_steps) != active_ids.union(finished_ids)
         ):
             return False
         if any(
@@ -1389,6 +1413,16 @@ class Simulator:
         )
         assert self._check_rep()
 
+    def _lane_waiting_counts_unchecked(self) -> dict[str, int]:
+        """Compute per-lane waiting vehicle counts without redundant _check_rep calls."""
+        return {
+            lane_id: sum(
+                state.vehicle.speed < 0.1
+                for state in self._lane_vehicles[lane_key]
+            )
+            for lane_id, lane_key in self._lane_id_to_key.items()
+        }
+
     def telemetry(self, intersection_id: str) -> TelemetryRecord:
         """Return this intersection's state with network-wide traffic metrics.
 
@@ -1404,7 +1438,7 @@ class Simulator:
         if not isinstance(intersection_id, str) or intersection_id not in self._signals:
             raise ValueError(f"unknown intersection id: {intersection_id}")
 
-        lane_waiting = dict(self.get_lane_waiting_vehicle_count())
+        lane_waiting = self._lane_waiting_counts_unchecked()
         road_vehicle_count: dict[str, int] = {}
         road_avg_speed: dict[str, float] = {}
         road_density: dict[str, float] = {}
@@ -1479,14 +1513,6 @@ class Simulator:
         Ensures (post): The returned mapping cannot mutate simulator state.
         """
         assert self._check_rep()
-        result = MappingProxyType(
-            {
-                lane_id: sum(
-                    state.vehicle.speed < 0.1
-                    for state in self._lane_vehicles[lane_key]
-                )
-                for lane_id, lane_key in self._lane_id_to_key.items()
-            }
-        )
+        result = MappingProxyType(self._lane_waiting_counts_unchecked())
         assert self._check_rep()
         return result

@@ -31,8 +31,9 @@ from cityflow_lite.dsl.builder import build_policy
 from cityflow_lite.dsl.policy import rule_owner, validate_policy
 from cityflow_lite.dto import Event
 from cityflow_lite.roadnet import RoadNet, load_roadnet
-from cityflow_lite.simulator import Simulator
+from cityflow_lite.simulator import Simulator, _VehicleState
 from cityflow_lite.state import SharedState
+from cityflow_lite.vehicle import Vehicle
 
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -41,6 +42,8 @@ _DEFAULT_FRONTEND_DIR = _REPO_ROOT / "frontend"
 _DEFAULT_CONFIG_PATH = _EXAMPLES_DIR / "config.json"
 _DEFAULT_ROADNET_PATH = _EXAMPLES_DIR / "roadnet.json"
 _DEFAULT_FLOW_PATH = _EXAMPLES_DIR / "flow.json"
+_RUSH_CONFIG_PATH = _EXAMPLES_DIR / "rush_config.json"
+_RUSH_FLOW_PATH = _EXAMPLES_DIR / "rush_flow.json"
 _DEFAULT_POLICY_PATH = _REPO_ROOT / "policies" / "rules.tl"
 _VALID_PRESETS = frozenset({"baseline", "rush", "emergency"})
 _HISTORY_LIMIT = 60
@@ -162,6 +165,8 @@ def _load_preset_inputs(
     config_path: Path = _DEFAULT_CONFIG_PATH,
     flow_path: Path = _DEFAULT_FLOW_PATH,
     policy_path: Path = _DEFAULT_POLICY_PATH,
+    rush_config_path: Path = _RUSH_CONFIG_PATH,
+    rush_flow_path: Path = _RUSH_FLOW_PATH,
 ) -> tuple[RoadNet, list[dict[str, object]], dict[str, object], str]:
     """Load roadnet, flows, config, and policy text for a named demo preset.
 
@@ -170,6 +175,8 @@ def _load_preset_inputs(
     config_path: Path to base simulation config JSON.
     flow_path: Path to base flow JSON.
     policy_path: Path to base DSL policy file.
+    rush_config_path: Path to extended rush simulation config JSON.
+    rush_flow_path: Path to extended rush flow JSON.
     Returns: Tuple (roadnet, flows, config, policy_text).
     Raises: ValueError if preset is unknown; OSError if example files are unreadable.
     Requires (pre): preset is a string and example files exist on disk.
@@ -188,49 +195,23 @@ def _load_preset_inputs(
     if preset == "baseline":
         return roadnet, base_flows, base_config, base_policy
 
-    rush_config = dict(base_config)
-    rush_config["start_hour"] = 7.5
-    rush_flows: list[dict[str, object]] = [
-        {
-            "vehicle": dict(_STD_VEHICLE_TEMPLATE),
-            "route": ["road_A", "road_C"],
-            "interval": 2.0,
-            "startTime": 0.0,
-            "endTime": -1,
-        },
-        {
-            "vehicle": dict(_STD_VEHICLE_TEMPLATE),
-            "route": ["road_B", "road_D"],
-            "interval": 2.0,
-            "startTime": 0.0,
-            "endTime": -1,
-        },
-        {
-            "vehicle": dict(_STD_VEHICLE_TEMPLATE),
-            "route": ["road_C"],
-            "interval": 3.0,
-            "startTime": 0.0,
-            "endTime": -1,
-        },
-    ]
+    rush_config = json.loads(rush_config_path.read_text(encoding="utf-8"))
+    rush_flows = json.loads(rush_flow_path.read_text(encoding="utf-8"))
     if preset == "rush":
         return roadnet, rush_flows, rush_config, base_policy
 
-    emg_flows = list(rush_flows) + [
+    # Emergency preset uses native policies/rules.tl (10 rules, real RULE r6 on road_B -> int_1).
+    emg_flows = [flow for flow in rush_flows if not flow.get("emergency", False)] + [
         {
             "vehicle": dict(_STD_VEHICLE_TEMPLATE),
-            "route": ["road_A", "road_C"],
-            "interval": 22.0,
+            "route": ["road_B", "road_A"],
+            "interval": 18.0,
             "startTime": 1.0,
             "endTime": -1,
             "emergency": True,
         }
     ]
-    emg_policy = (
-        base_policy.rstrip()
-        + "\nRULE r11: IF emergency_vehicle_near(int_2) THEN set_phase(int_2, EMERGENCY_GREEN)\n"
-    )
-    return roadnet, emg_flows, rush_config, emg_policy
+    return roadnet, emg_flows, rush_config, base_policy
 
 
 class SimulationSession:
@@ -267,10 +248,14 @@ class SimulationSession:
         self._rule_index_by_id: dict[str, int] = {}
         self._rule_fire_counts: dict[str, int] = {}
         self._rule_apply_counts: dict[str, int] = {}
+        self._rule_effective_counts: dict[str, int] = {}
         self._last_fired_ids: set[str] = set()
         self._last_applied_ids: set[str] = set()
+        self._last_effective_ids: set[str] = set()
         self._total_fired = 0
         self._total_applied = 0
+        self._total_effective = 0
+        self._manual_emg_seq = 0
         self._policy_sim: Simulator | None = None
         self._fixed_sim: Simulator | None = None
         self._shared_state: SharedState | None = None
@@ -298,7 +283,7 @@ class SimulationSession:
             and isinstance(self._fixed_sim, Simulator)
             and isinstance(self._rules, tuple)
             and all(isinstance(rule, Rule) and rule._check_rep() for rule in self._rules)
-            and self._total_applied <= self._total_fired
+            and 0 <= self._total_effective <= self._total_applied <= self._total_fired
             and len(self._history) >= 1
             and int(self._history[-1]["step"]) == self._step
         )
@@ -397,10 +382,14 @@ class SimulationSession:
         self._rule_index_by_id = {rule.id: idx for idx, rule in enumerate(rules)}
         self._rule_fire_counts = {rule.id: 0 for rule in rules}
         self._rule_apply_counts = {rule.id: 0 for rule in rules}
+        self._rule_effective_counts = {rule.id: 0 for rule in rules}
         self._last_fired_ids = set()
         self._last_applied_ids = set()
+        self._last_effective_ids = set()
         self._total_fired = 0
         self._total_applied = 0
+        self._total_effective = 0
+        self._manual_emg_seq = 0
         self._policy_sim = policy_sim
         self._fixed_sim = fixed_sim
         self._shared_state = shared_state
@@ -517,8 +506,10 @@ class SimulationSession:
                 **meta,
                 "fired_now": str(meta["id"]) in self._last_fired_ids,
                 "applied_now": str(meta["id"]) in self._last_applied_ids,
+                "effective_now": str(meta["id"]) in self._last_effective_ids,
                 "fire_count": self._rule_fire_counts.get(str(meta["id"]), 0),
                 "apply_count": self._rule_apply_counts.get(str(meta["id"]), 0),
+                "effective_count": self._rule_effective_counts.get(str(meta["id"]), 0),
             }
             for meta in self._rule_meta
         ]
@@ -547,6 +538,7 @@ class SimulationSession:
                     "completed": len(sim._finish_steps),
                     "rules_fired": self._total_fired,
                     "actions_applied": self._total_applied,
+                    "actions_effective": self._total_effective,
                     "runtime_errors": runtime_errors,
                 },
                 "fixed": {
@@ -608,20 +600,60 @@ class SimulationSession:
                 if not self._shared_state.wait_for_step(k, timeout=step_timeout):
                     raise RuntimeError(f"lockstep barrier timed out at step {k}")
                 requests = self._shared_state.take_requests(k)
+                before_signals = {
+                    iid: (
+                        sig.phase_index,
+                        sig.phase_durations,
+                        sig.emergency_active,
+                        sig.emergency_link_indices,
+                    )
+                    for iid, sig in self._policy_sim._signals.items()
+                }
+                before_routes = tuple(flow.route for flow in self._policy_sim._flows)
+
                 events: list[Event] = self._policy_sim.apply(list(requests))
+
+                after_signals = {
+                    iid: (
+                        sig.phase_index,
+                        sig.phase_durations,
+                        sig.emergency_active,
+                        sig.emergency_link_indices,
+                    )
+                    for iid, sig in self._policy_sim._signals.items()
+                }
+                after_routes = tuple(flow.route for flow in self._policy_sim._flows)
+                routes_changed = before_routes != after_routes
 
                 self._last_fired_ids = set()
                 self._last_applied_ids = set()
+                self._last_effective_ids = set()
                 self._total_fired += len(events)
                 for event in events:
                     self._last_fired_ids.add(event.rule_id)
                     if event.rule_id in self._rule_fire_counts:
                         self._rule_fire_counts[event.rule_id] += 1
+                    effective = False
                     if event.applied:
                         self._total_applied += 1
                         self._last_applied_ids.add(event.rule_id)
                         if event.rule_id in self._rule_apply_counts:
                             self._rule_apply_counts[event.rule_id] += 1
+                        b_phase, b_durs, b_emg, b_links = before_signals[event.intersection_id]
+                        a_phase, a_durs, a_emg, a_links = after_signals[event.intersection_id]
+                        if event.action_name in {"set_phase", "next_phase", "skip_phase"}:
+                            effective = (b_phase, b_emg, b_links) != (a_phase, a_emg, a_links)
+                        elif event.action_name in {"extend_green", "set_cycle"}:
+                            effective = len(b_durs) != len(a_durs) or any(
+                                abs(bd - ad) > 1e-6 for bd, ad in zip(b_durs, a_durs)
+                            )
+                        elif event.action_name == "reroute":
+                            effective = routes_changed
+                        if effective:
+                            self._total_effective += 1
+                            self._last_effective_ids.add(event.rule_id)
+                            if event.rule_id in self._rule_effective_counts:
+                                self._rule_effective_counts[event.rule_id] += 1
                     self._recent_events.appendleft(
                         {
                             "step": event.step,
@@ -630,6 +662,7 @@ class SimulationSession:
                             "action_name": event.action_name,
                             "args": list(event.args),
                             "applied": event.applied,
+                            "effective": effective,
                         }
                     )
 
@@ -671,6 +704,92 @@ class SimulationSession:
             }
             assert self._check_rep()
             return result
+
+    def _find_emergency_spawn_position(self, sim: Simulator, lane_key: tuple[str, int], vehicle: Vehicle) -> float | None:
+        """Find a collision-free position on lane_key near the stop line for an emergency spawn."""
+        lane = sim._lane_definitions[lane_key]
+        if len(sim._lane_vehicles[lane_key]) >= lane.capacity:
+            return None
+        preferred_start = max(vehicle.length, lane.length - 20.0)
+        stride = vehicle.length + vehicle.min_gap + 1.0
+        candidate = preferred_start
+        while candidate >= vehicle.length:
+            if sim._can_insert(lane_key, vehicle, candidate):
+                return candidate
+            candidate -= stride
+        if sim._can_insert(lane_key, vehicle, vehicle.length):
+            return vehicle.length
+        return None
+
+    def spawn_emergency(self) -> dict[str, object]:
+        """Inject an emergency vehicle on road_B approaching int_1 in both simulators.
+
+        Args: None.
+        Returns: Snapshot dictionary augmented with 'emergency_spawned' status payload.
+        Raises: ValueError if the session is closed or road_B lacks space on either simulator.
+        Requires (pre): Session is active and road_B -> road_A is a valid connected route.
+        Ensures (post): If space exists, an emergency vehicle spawns at identical id in
+            both simulators while preserving self._check_rep().
+        """
+        route = ("road_B", "road_A")
+        with self._lock:
+            if self._closed:
+                raise ValueError("simulation session is closed")
+            assert self._check_rep()
+            assert self._policy_sim is not None
+            assert self._fixed_sim is not None
+            if not self._policy_sim._route_is_valid(route):
+                raise ValueError("emergency route ('road_B', 'road_A') is not valid on active roadnet")
+
+            lane_key = self._policy_sim._lane_keys_by_road["road_B"][0]
+            vehicle_id = f"emg_manual_{self._manual_emg_seq}"
+            template = Vehicle(
+                id=vehicle_id,
+                position=_STD_VEHICLE_TEMPLATE["length"],
+                speed=0.0,
+                max_speed=_STD_VEHICLE_TEMPLATE["maxSpeed"],
+                length=_STD_VEHICLE_TEMPLATE["length"],
+                min_gap=_STD_VEHICLE_TEMPLATE["minGap"],
+                headway=_STD_VEHICLE_TEMPLATE["headway"],
+                max_pos_acc=_STD_VEHICLE_TEMPLATE["maxPosAcc"],
+                max_neg_acc=_STD_VEHICLE_TEMPLATE["maxNegAcc"],
+                emergency=True,
+                spawn_time=self._policy_sim._time,
+            )
+            pol_pos = self._find_emergency_spawn_position(self._policy_sim, lane_key, template)
+            fix_pos = self._find_emergency_spawn_position(self._fixed_sim, lane_key, template)
+            if pol_pos is None or fix_pos is None:
+                raise ValueError("no free space on road_B to inject emergency vehicle")
+
+            for sim, pos in ((self._policy_sim, pol_pos), (self._fixed_sim, fix_pos)):
+                veh = Vehicle(
+                    id=vehicle_id,
+                    position=pos,
+                    speed=0.0,
+                    max_speed=template.max_speed,
+                    length=template.length,
+                    min_gap=template.min_gap,
+                    headway=template.headway,
+                    max_pos_acc=template.max_pos_acc,
+                    max_neg_acc=template.max_neg_acc,
+                    emergency=True,
+                    spawn_time=sim._time,
+                )
+                vstate = _VehicleState(veh, route, 0, lane_key)
+                sim._lane_vehicles[lane_key].append(vstate)
+                sim._active_vehicles[vehicle_id] = vstate
+                sim._spawn_steps[vehicle_id] = sim._step
+
+            self._manual_emg_seq += 1
+            data = self._snapshot_locked()
+            data["emergency_spawned"] = {
+                "spawned": True,
+                "vehicle_id": vehicle_id,
+                "road_id": "road_B",
+                "position": round(pol_pos, 2),
+            }
+            assert self._check_rep()
+            return data
 
     def reset(
         self, preset: str | None = None, policy_text: str | None = None
@@ -778,6 +897,9 @@ def _make_handler(
                         HTTPStatus.OK,
                         session.reset(preset=preset, policy_text=policy_text),
                     )
+                    return
+                if parsed.path == "/api/spawn_emergency":
+                    self._send_json(HTTPStatus.OK, session.spawn_emergency())
                     return
             except ValueError as error:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
