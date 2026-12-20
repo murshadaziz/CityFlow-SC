@@ -19,7 +19,11 @@ from cityflow_lite.dsl.ast_nodes import (
     Or,
     Rule,
 )
-from cityflow_lite.dsl.errors import SyntaxIssue, attach_error_listener
+from cityflow_lite.dsl.errors import (
+    CollectingErrorListener,
+    SyntaxIssue,
+    attach_error_listener,
+)
 from cityflow_lite.dsl.generated.TrafficLexer import TrafficLexer
 from cityflow_lite.dsl.generated.TrafficParser import TrafficParser
 from cityflow_lite.dsl.generated.TrafficVisitor import TrafficVisitor
@@ -56,20 +60,42 @@ def _has_error(node: object) -> bool:
     return False
 
 
+def _rule_overlaps_issue(
+    rule_ctx: TrafficParser.RuleDeclContext, issues: tuple[SyntaxIssue, ...]
+) -> bool:
+    """Return whether any lexer/parser SyntaxIssue falls inside rule_ctx's span.
+
+    Args: rule_ctx: Parsed rule declaration context.
+    issues: Collected lexer and parser syntax issues.
+    Returns: True if an issue's (line, column) lies within [start, stop] of rule_ctx.
+    Raises: None.
+    Requires (pre): None.
+    Ensures (post): Catches lexer errors that ANTLR dropped without an ErrorNode.
+    """
+    if not issues or rule_ctx.start is None:
+        return False
+    start_pos = (rule_ctx.start.line, rule_ctx.start.column)
+    stop_token = rule_ctx.stop if rule_ctx.stop is not None else rule_ctx.start
+    stop_len = len(stop_token.text or "")
+    stop_pos = (stop_token.line, stop_token.column + stop_len)
+    return any(start_pos <= (issue.line, issue.column) <= stop_pos for issue in issues)
+
+
 class _ASTBuilder(TrafficVisitor):
     """ANTLR visitor converting valid TrafficParser contexts into AST nodes."""
 
-    def __init__(self) -> None:
+    def __init__(self, issues: tuple[SyntaxIssue, ...] = ()) -> None:
         """Initialize the AST builder state.
 
-        Args: None.
+        Args: issues: Collected lexer/parser SyntaxIssues for span-based filtering.
         Returns: None.
         Raises: None.
-        Requires (pre): None.
+        Requires (pre): issues is a tuple of SyntaxIssue objects.
         Ensures (post): Builder starts with current rule index 0.
         """
         super().__init__()
         self._current_index = 0
+        self._issues = issues
 
     def _visit_optional_args(self, args_ctx: TrafficParser.ArgsContext | None) -> tuple[Expr, ...]:
         """Visit an optional args context and return a tuple of Expr nodes."""
@@ -78,10 +104,10 @@ class _ASTBuilder(TrafficVisitor):
         return self.visitArgs(args_ctx)
 
     def visitPolicy(self, ctx: TrafficParser.PolicyContext) -> tuple[Rule, ...]:  # noqa: N802
-        """Visit a policy context, skipping any rule that contains parse errors."""
+        """Visit a policy context, skipping any rule that contains parse or lexer errors."""
         rules: list[Rule] = []
         for idx, rule_ctx in enumerate(ctx.ruleDecl()):
-            if _has_error(rule_ctx):
+            if _has_error(rule_ctx) or _rule_overlaps_issue(rule_ctx, self._issues):
                 continue
             self._current_index = idx
             rule = self.visitRuleDecl(rule_ctx)
@@ -187,13 +213,16 @@ def build_policy(text: str) -> tuple[tuple[Rule, ...], tuple[SyntaxIssue, ...]]:
     tokens = CommonTokenStream(lexer)
     parser = TrafficParser(tokens)
     listener = attach_error_listener(lexer, parser)
+    lexer_listener = CollectingErrorListener()
+    lexer.addErrorListener(lexer_listener)
 
     tokens.fill()
     if all(token.type == Token.EOF for token in tokens.tokens):
         return (), listener.issues
 
     tree = parser.policy()
-    rules = _ASTBuilder().visitPolicy(tree)
+    issues = listener.issues
+    rules = _ASTBuilder(issues=lexer_listener.issues).visitPolicy(tree)
     assert isinstance(rules, tuple)
-    assert isinstance(listener.issues, tuple)
-    return rules, listener.issues
+    assert isinstance(issues, tuple)
+    return rules, issues
