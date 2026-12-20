@@ -316,6 +316,8 @@ textarea {
   letter-spacing: 0.04em;
   color: var(--c-30-ink);
   cursor: pointer;
+  white-space: nowrap;
+  flex: 0 0 auto;
   transition: background-color var(--dur-fast) var(--ease-spring), border-color var(--dur-fast) var(--ease-spring), transform var(--dur-fast) var(--ease-spring), color var(--dur-fast) var(--ease-spring);
 }
 
@@ -340,6 +342,7 @@ textarea {
 }
 
 .ctrl-btn.emg-btn {
+  padding: 0 10px;
   border-color: rgba(212, 93, 93, 0.5);
   color: #E89C9C;
   background: transparent;
