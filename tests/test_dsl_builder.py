@@ -251,3 +251,24 @@ def test_collecting_error_listener_returns_tuple_copy() -> None:
 
     assert listener.issues == (SyntaxIssue(line=3, column=4, message="bad syntax"),)
     assert isinstance(listener.issues, tuple)
+
+
+def test_lexer_error_inside_rule_skips_corrupted_rule_and_keeps_valid_neighbors() -> None:
+    """Skip a rule containing an unrecognized lexer token while loading valid peers.
+
+    Args: None.
+    Returns: None.
+    Raises: AssertionError if the rule with a lexer error is loaded or neighbors fail.
+    Requires (pre): Rule r1 contains illegal '@' between valid tokens; r0 and r2 are valid.
+    Ensures (post): Only r0 and r2 are returned with preserved file order indices.
+    """
+    policy = (
+        "RULE r0: IF waiting(lane_N1) > 5 THEN set_phase(int_1, NS_GREEN)\n"
+        "RULE r1: IF waiting(lane_N1) > 10 @ THEN set_phase(int_1, NS_GREEN)\n"
+        "RULE r2: IF waiting(lane_E1) > 10 THEN set_phase(int_1, EW_GREEN)\n"
+    )
+    rules, issues = build_policy(policy)
+
+    assert [(rule.id, rule.index) for rule in rules] == [("r0", 0), ("r2", 2)]
+    assert len(issues) >= 1
+    assert any(issue.line == 2 for issue in issues)

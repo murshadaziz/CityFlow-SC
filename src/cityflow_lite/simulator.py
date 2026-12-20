@@ -1321,7 +1321,8 @@ class Simulator:
         Raises: ValueError for an unknown intersection or invalid phase index;
             AssertionError if the simulator representation invariant fails.
         Requires (pre): The simulator representation invariant holds.
-        Ensures (post): The selected phase is active with elapsed time zero.
+        Ensures (post): The selected phase is active with elapsed time zero,
+            and any active emergency override is cleared.
         """
         assert self._check_rep()
         if not isinstance(intersection_id, str) or intersection_id not in self._signals:
@@ -1335,8 +1336,15 @@ class Simulator:
         ):
             raise ValueError(f"invalid phase id for intersection {intersection_id!r}")
         signal = self._signals[intersection_id]
+        signal.emergency_active = False
+        signal.emergency_link_indices = ()
         signal.phase_index = phase_id
         signal.phase_elapsed = 0.0
+        assert (
+            not signal.emergency_active
+            and signal.phase_index == phase_id
+            and signal.phase_elapsed == 0.0
+        )
         assert self._check_rep()
 
     def set_phase(self, intersection_id: str, phase_name: str) -> None:
@@ -1348,7 +1356,8 @@ class Simulator:
         Raises: ValueError for an unknown intersection or phase name;
             AssertionError if the simulator representation invariant fails.
         Requires (pre): The simulator representation invariant holds.
-        Ensures (post): The selected phase is active with elapsed time zero.
+        Ensures (post): The selected phase is active with elapsed time zero,
+            and any active emergency override is cleared.
         """
         assert self._check_rep()
         if not isinstance(intersection_id, str) or intersection_id not in self._signals:
@@ -1369,8 +1378,15 @@ class Simulator:
                 f"unknown phase {phase_name!r} for intersection {intersection_id!r}"
             )
         signal = self._signals[intersection_id]
+        signal.emergency_active = False
+        signal.emergency_link_indices = ()
         signal.phase_index = phase_index
         signal.phase_elapsed = 0.0
+        assert (
+            not signal.emergency_active
+            and self._phase_name(intersection_id) == phase_name
+            and signal.phase_elapsed == 0.0
+        )
         assert self._check_rep()
 
     def telemetry(self, intersection_id: str) -> TelemetryRecord:

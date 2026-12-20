@@ -487,3 +487,42 @@ def test_average_travel_time_uses_completed_trips_and_exposes_unfinished_count()
 
     assert simulator.get_average_travel_time() == pytest.approx(1.0)
     assert simulator.get_unfinished_vehicle_count() == 1
+
+
+def test_set_phase_and_set_tl_phase_clear_active_emergency_override() -> None:
+    """Ensure explicit phase setters override an active EMERGENCY_GREEN state.
+
+    Args: None.
+    Returns: None.
+    Raises: AssertionError if EMERGENCY_GREEN remains active after set_phase/set_tl_phase.
+    Requires (pre): int_2 is currently in EMERGENCY_GREEN due to a nearby emergency vehicle.
+    Ensures (post): Telemetry reports the explicitly selected phase with phase_time 0.0.
+    """
+    simulator = _simulator(
+        [_flow(["road_A", "road_B"], emergency=True)],
+        emergency_radius=10.0,
+    )
+    events = simulator.apply([_request(0, "set_phase", "int_2", "EMERGENCY_GREEN")])
+    assert [event.applied for event in events] == [True]
+    assert simulator.telemetry("int_2").phase_name == "EMERGENCY_GREEN"
+    assert simulator.telemetry("int_2").phase_id == -1
+
+    simulator.set_phase("int_2", "NS_GREEN")
+    after_named = simulator.telemetry("int_2")
+    assert after_named.phase_name == "NS_GREEN"
+    assert after_named.phase_id == 0
+    assert after_named.phase_time == 0.0
+
+    simulator_2 = _simulator(
+        [_flow(["road_A", "road_B"], emergency=True)],
+        emergency_radius=10.0,
+    )
+    events_2 = simulator_2.apply([_request(0, "set_phase", "int_2", "EMERGENCY_GREEN")])
+    assert [event.applied for event in events_2] == [True]
+    assert simulator_2.telemetry("int_2").phase_id == -1
+
+    simulator_2.set_tl_phase("int_2", 1)
+    after_index = simulator_2.telemetry("int_2")
+    assert after_index.phase_id == 1
+    assert after_index.phase_name == "EW_GREEN"
+    assert after_index.phase_time == 0.0

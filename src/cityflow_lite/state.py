@@ -46,6 +46,7 @@ class SharedState:
         self._telemetry: dict[str, TelemetryRecord] = {}
         self._requests: dict[int, list[ActionRequest]] = {}
         self._reported: dict[int, set[str]] = {}
+        self._contiguous_completed: int = -1
         self._closed = False
         with self._lock:
             assert self._check_rep()
@@ -85,8 +86,18 @@ class SharedState:
                 for req in requests
             ):
                 return False
+        if (
+            isinstance(self._contiguous_completed, bool)
+            or not isinstance(self._contiguous_completed, int)
+            or self._contiguous_completed < -1
+        ):
+            return False
         for step, reporters in self._reported.items():
-            if not _is_nonnegative_int(step) or not isinstance(reporters, set):
+            if (
+                not _is_nonnegative_int(step)
+                or step <= self._contiguous_completed
+                or not isinstance(reporters, set)
+            ):
                 return False
             if not reporters.issubset(self._intersection_ids):
                 return False
@@ -131,8 +142,20 @@ class SharedState:
                 )
             self._current_step = step
             self._telemetry = copied
+            while (
+                self._contiguous_completed + 1 < step
+                and self._intersection_ids.issubset(
+                    self._reported.get(self._contiguous_completed + 1, ())
+                )
+            ):
+                self._contiguous_completed += 1
+                self._reported.pop(self._contiguous_completed, None)
             self._requests.setdefault(step, [])
             self._reported.setdefault(step, set())
+            assert all(
+                prior_step > self._contiguous_completed
+                for prior_step in self._reported
+            )
             self._condition.notify_all()
             assert self._check_rep()
 
@@ -272,8 +295,9 @@ class SharedState:
             raise ValueError(f"unknown intersection id: {intersection_id!r}")
         with self._condition:
             assert self._check_rep()
-            self._reported.setdefault(step, set()).add(intersection_id)
-            self._condition.notify_all()
+            if step > self._contiguous_completed:
+                self._reported.setdefault(step, set()).add(intersection_id)
+                self._condition.notify_all()
             assert self._check_rep()
 
     def wait_for_step(self, step: int, timeout: float | None = None) -> bool:
@@ -299,7 +323,10 @@ class SharedState:
 
         with self._condition:
             assert self._check_rep()
-            while not self._intersection_ids.issubset(self._reported.get(step, ())):
+            while (
+                step > self._contiguous_completed
+                and not self._intersection_ids.issubset(self._reported.get(step, ()))
+            ):
                 if self._closed:
                     assert self._check_rep()
                     return False

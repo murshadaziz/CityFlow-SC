@@ -94,7 +94,14 @@ class IntersectionAgentWorker(threading.Thread):
 
     @property
     def intersection_id(self) -> str:
-        """Return the intersection identifier served by this worker."""
+        """Return the intersection identifier served by this worker.
+
+        Args: None.
+        Returns: Intersection identifier string.
+        Raises: AssertionError on RI failure.
+        Requires (pre): The worker representation invariant holds.
+        Ensures (post): Internal worker state is unchanged.
+        """
         assert self._check_rep()
         result = self._intersection_id
         assert self._check_rep()
@@ -102,7 +109,14 @@ class IntersectionAgentWorker(threading.Thread):
 
     @property
     def owned_rules(self) -> tuple[Rule, ...]:
-        """Return the immutable tuple of rules owned by this worker."""
+        """Return the immutable tuple of rules owned by this worker.
+
+        Args: None.
+        Returns: Immutable tuple of Rule AST nodes owned by this intersection.
+        Raises: AssertionError on RI failure.
+        Requires (pre): The worker representation invariant holds.
+        Ensures (post): Callers cannot mutate internal worker rule state.
+        """
         assert self._check_rep()
         result = self._owned_rules
         assert self._check_rep()
