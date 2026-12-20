@@ -44,8 +44,18 @@ _DEFAULT_ROADNET_PATH = _EXAMPLES_DIR / "roadnet.json"
 _DEFAULT_FLOW_PATH = _EXAMPLES_DIR / "flow.json"
 _RUSH_CONFIG_PATH = _EXAMPLES_DIR / "rush_config.json"
 _RUSH_FLOW_PATH = _EXAMPLES_DIR / "rush_flow.json"
+_ARTERIAL_ROADNET_PATH = _EXAMPLES_DIR / "arterial_roadnet.json"
+_ARTERIAL_CONFIG_PATH = _EXAMPLES_DIR / "arterial_config.json"
+_ARTERIAL_FLOW_PATH = _EXAMPLES_DIR / "arterial_flow.json"
+_ARTERIAL_POLICY_PATH = _REPO_ROOT / "policies" / "arterial_rules.tl"
 _DEFAULT_POLICY_PATH = _REPO_ROOT / "policies" / "rules.tl"
-_VALID_PRESETS = frozenset({"baseline", "rush", "emergency"})
+_VALID_PRESETS = frozenset({"arterial", "baseline", "rush", "emergency"})
+_FALLBACK_2X2_COORDS: dict[str, tuple[float, float]] = {
+    "int_1": (0.0, 0.0),
+    "int_2": (300.0, 0.0),
+    "int_3": (0.0, 300.0),
+    "int_4": (300.0, 300.0),
+}
 _HISTORY_LIMIT = 60
 _RECENT_EVENTS_LIMIT = 14
 _MAX_STEP_BATCH = 200
@@ -159,6 +169,39 @@ def _collect_target_ids(rule: Rule, known_ids: set[str]) -> list[str]:
     return found
 
 
+def _load_intersection_layout(roadnet_path: Path) -> dict[str, dict[str, object]]:
+    """Load optional canvas coordinates and virtual flags from a roadnet JSON file.
+
+    Args: roadnet_path: Path to the roadnet JSON file.
+    Returns: Mapping from intersection id to dict {'x': float, 'y': float, 'virtual': bool}.
+    Raises: OSError if unreadable; ValueError if JSON is malformed.
+    Requires (pre): roadnet_path exists and matches a valid RoadNet JSON schema.
+    Ensures (post): Every intersection id in the file has finite x, y coordinates and a bool virtual flag.
+    """
+    raw = json.loads(roadnet_path.read_text(encoding="utf-8"))
+    layout: dict[str, dict[str, object]] = {}
+    for idx, item in enumerate(raw.get("intersections", [])):
+        iid = str(item["id"])
+        pt = item.get("point")
+        if isinstance(pt, dict) and "x" in pt and "y" in pt:
+            x, y = float(pt["x"]), float(pt["y"])
+        elif iid in _FALLBACK_2X2_COORDS:
+            x, y = _FALLBACK_2X2_COORDS[iid]
+        else:
+            x, y = float((idx % 2) * 300), float((idx // 2) * 300)
+        layout[iid] = {
+            "x": x,
+            "y": y,
+            "virtual": bool(item.get("virtual", False)),
+        }
+    return layout
+
+
+def _preset_roadnet_path(preset: str, default_roadnet_path: Path = _DEFAULT_ROADNET_PATH) -> Path:
+    """Return the roadnet JSON path associated with a named preset."""
+    return _ARTERIAL_ROADNET_PATH if preset == "arterial" else default_roadnet_path
+
+
 def _load_preset_inputs(
     preset: str,
     roadnet_path: Path = _DEFAULT_ROADNET_PATH,
@@ -167,16 +210,24 @@ def _load_preset_inputs(
     policy_path: Path = _DEFAULT_POLICY_PATH,
     rush_config_path: Path = _RUSH_CONFIG_PATH,
     rush_flow_path: Path = _RUSH_FLOW_PATH,
+    arterial_roadnet_path: Path = _ARTERIAL_ROADNET_PATH,
+    arterial_config_path: Path = _ARTERIAL_CONFIG_PATH,
+    arterial_flow_path: Path = _ARTERIAL_FLOW_PATH,
+    arterial_policy_path: Path = _ARTERIAL_POLICY_PATH,
 ) -> tuple[RoadNet, list[dict[str, object]], dict[str, object], str]:
     """Load roadnet, flows, config, and policy text for a named demo preset.
 
-    Args: preset: One of 'baseline', 'rush', or 'emergency'.
-    roadnet_path: Path to sample roadnet JSON.
+    Args: preset: One of 'arterial', 'baseline', 'rush', or 'emergency'.
+    roadnet_path: Path to sample 2x2 roadnet JSON.
     config_path: Path to base simulation config JSON.
     flow_path: Path to base flow JSON.
     policy_path: Path to base DSL policy file.
     rush_config_path: Path to extended rush simulation config JSON.
     rush_flow_path: Path to extended rush flow JSON.
+    arterial_roadnet_path: Path to twin 4-way arterial roadnet JSON.
+    arterial_config_path: Path to arterial config JSON.
+    arterial_flow_path: Path to arterial flow JSON.
+    arterial_policy_path: Path to arterial DSL policy file.
     Returns: Tuple (roadnet, flows, config, policy_text).
     Raises: ValueError if preset is unknown; OSError if example files are unreadable.
     Requires (pre): preset is a string and example files exist on disk.
@@ -186,6 +237,13 @@ def _load_preset_inputs(
     assert isinstance(preset, str)
     if preset not in _VALID_PRESETS:
         raise ValueError(f"unknown preset: {preset!r} (expected one of {sorted(_VALID_PRESETS)})")
+
+    if preset == "arterial":
+        art_net = load_roadnet(arterial_roadnet_path)
+        art_cfg = json.loads(arterial_config_path.read_text(encoding="utf-8"))
+        art_flows = json.loads(arterial_flow_path.read_text(encoding="utf-8"))
+        art_policy = arterial_policy_path.read_text(encoding="utf-8")
+        return art_net, art_flows, art_cfg, art_policy
 
     roadnet = load_roadnet(roadnet_path)
     base_config = json.loads(config_path.read_text(encoding="utf-8"))
@@ -243,6 +301,8 @@ class SimulationSession:
         self._roadnet: RoadNet | None = None
         self._known_ids: set[str] = set()
         self._intersection_ids: tuple[str, ...] = ()
+        self._all_intersection_ids: tuple[str, ...] = ()
+        self._layout: dict[str, dict[str, object]] = {}
         self._rules: tuple[Rule, ...] = ()
         self._rule_meta: list[dict[str, object]] = []
         self._rule_index_by_id: dict[str, int] = {}
@@ -334,7 +394,14 @@ class SimulationSession:
         # Build new simulators and workers before tearing down existing session state.
         policy_sim = Simulator(roadnet, flows, config)
         fixed_sim = Simulator(roadnet, flows, config)
-        intersection_ids = tuple(sorted(roadnet.get_intersections()))
+        layout = _load_intersection_layout(_preset_roadnet_path(preset))
+        all_intersection_ids = tuple(sorted(roadnet.get_intersections()))
+        rule_owners = {rule_owner(rule, roadnet) for rule in rules}
+        intersection_ids = tuple(
+            iid
+            for iid in all_intersection_ids
+            if not layout.get(iid, {}).get("virtual", False) or iid in rule_owners
+        )
         shared_state = SharedState(intersection_ids)
         stop_event = threading.Event()
         workers = [
@@ -377,6 +444,8 @@ class SimulationSession:
         self._roadnet = roadnet
         self._known_ids = known_ids
         self._intersection_ids = intersection_ids
+        self._all_intersection_ids = all_intersection_ids
+        self._layout = layout
         self._rules = rules
         self._rule_meta = rule_meta
         self._rule_index_by_id = {rule.id: idx for idx, rule in enumerate(rules)}
@@ -406,46 +475,15 @@ class SimulationSession:
             }
         )
 
-    def _snapshot_locked(self) -> dict[str, object]:
-        """Build a JSON-serializable state snapshot (caller holds _lock)."""
+    def _serialize_sim_dynamic(self, sim: Simulator) -> dict[str, object]:
+        """Serialize live intersection states and vehicle positions for a simulator."""
         assert self._roadnet is not None
-        assert self._policy_sim is not None
-        assert self._fixed_sim is not None
-        sim = self._policy_sim
-        fixed_sim = self._fixed_sim
-        roads_map = self._roadnet.get_roads()
         intersections_map = self._roadnet.get_intersections()
-        lane_counts = sim.get_lane_vehicle_count()
-        lane_waiting = sim.get_lane_waiting_vehicle_count()
-
-        roads_payload: list[dict[str, object]] = []
-        for road_id in sorted(roads_map):
-            road = roads_map[road_id]
-            lanes_payload = [
-                {
-                    "id": lane.get_lane_id(),
-                    "index": lane_index,
-                    "length": lane.get_length(),
-                    "capacity": lane.get_capacity(),
-                    "vehicle_count": lane_counts.get(lane.get_lane_id(), 0),
-                    "waiting_count": lane_waiting.get(lane.get_lane_id(), 0),
-                }
-                for lane_index, lane in enumerate(road.get_lanes())
-            ]
-            road_length = max((lane.get_length() for lane in road.get_lanes()), default=0.0)
-            roads_payload.append(
-                {
-                    "id": road_id,
-                    "start_intersection": road.start_intersection,
-                    "end_intersection": road.end_intersection,
-                    "length": road_length,
-                    "lanes": lanes_payload,
-                }
-            )
-
         intersections_payload: list[dict[str, object]] = []
-        for iid in self._intersection_ids:
+        for iid in self._all_intersection_ids:
             intersection = intersections_map[iid]
+            meta = self._layout.get(iid, {"x": 0.0, "y": 0.0, "virtual": False})
+            is_virtual = bool(meta.get("virtual", False))
             tel = sim.telemetry(iid)
             signal = sim._signals[iid]
             road_links = intersection.get_road_links()
@@ -457,7 +495,7 @@ class SimulationSession:
                 open_indices = set(phases[signal.phase_index]["availableRoadLinks"])
                 phase_duration = float(signal.phase_durations[signal.phase_index])
             else:
-                open_indices = set(range(len(road_links)))
+                open_indices = set()
                 phase_duration = 0.0
             open_links = [
                 {
@@ -471,6 +509,9 @@ class SimulationSession:
             intersections_payload.append(
                 {
                     "id": iid,
+                    "x": float(meta.get("x", 0.0)),
+                    "y": float(meta.get("y", 0.0)),
+                    "virtual": is_virtual,
                     "phase_id": tel.phase_id,
                     "phase_name": tel.phase_name,
                     "phase_time": round(tel.phase_time, 2),
@@ -501,6 +542,52 @@ class SimulationSession:
                 }
             )
 
+        return {
+            "intersections": intersections_payload,
+            "vehicles": vehicles_payload,
+        }
+
+    def _snapshot_locked(self) -> dict[str, object]:
+        """Build a JSON-serializable state snapshot (caller holds _lock)."""
+        assert self._roadnet is not None
+        assert self._policy_sim is not None
+        assert self._fixed_sim is not None
+        sim = self._policy_sim
+        fixed_sim = self._fixed_sim
+        roads_map = self._roadnet.get_roads()
+        lane_counts = sim.get_lane_vehicle_count()
+        lane_waiting = sim.get_lane_waiting_vehicle_count()
+
+        roads_payload: list[dict[str, object]] = []
+        for road_id in sorted(roads_map):
+            road = roads_map[road_id]
+            lanes_payload = [
+                {
+                    "id": lane.get_lane_id(),
+                    "index": lane_index,
+                    "length": lane.get_length(),
+                    "capacity": lane.get_capacity(),
+                    "vehicle_count": lane_counts.get(lane.get_lane_id(), 0),
+                    "waiting_count": lane_waiting.get(lane.get_lane_id(), 0),
+                }
+                for lane_index, lane in enumerate(road.get_lanes())
+            ]
+            road_length = max((lane.get_length() for lane in road.get_lanes()), default=0.0)
+            roads_payload.append(
+                {
+                    "id": road_id,
+                    "start_intersection": road.start_intersection,
+                    "end_intersection": road.end_intersection,
+                    "length": road_length,
+                    "lanes": lanes_payload,
+                }
+            )
+
+        policy_view = self._serialize_sim_dynamic(sim)
+        fixed_view = self._serialize_sim_dynamic(fixed_sim)
+        intersections_payload = policy_view["intersections"]
+        vehicles_payload = policy_view["vehicles"]
+
         rules_payload = [
             {
                 **meta,
@@ -530,6 +617,7 @@ class SimulationSession:
                 "intersections": intersections_payload,
             },
             "vehicles": vehicles_payload,
+            "fixed_view": fixed_view,
             "rules": rules_payload,
             "metrics": {
                 "policy": {
@@ -722,26 +810,33 @@ class SimulationSession:
         return None
 
     def spawn_emergency(self) -> dict[str, object]:
-        """Inject an emergency vehicle on road_B approaching int_1 in both simulators.
+        """Inject an emergency vehicle approaching int_1 in both simulators.
+
+        Uses ('road_w_in', 'road_mid_e', 'road_e_out') on the twin 4-way arterial
+        network and ('road_B', 'road_A') on the 2x2 clockwise loop network.
 
         Args: None.
         Returns: Snapshot dictionary augmented with 'emergency_spawned' status payload.
-        Raises: ValueError if the session is closed or road_B lacks space on either simulator.
-        Requires (pre): Session is active and road_B -> road_A is a valid connected route.
+        Raises: ValueError if the session is closed or entry road lacks space.
+        Requires (pre): Session is active with a supported emergency corridor.
         Ensures (post): If space exists, an emergency vehicle spawns at identical id in
             both simulators while preserving self._check_rep().
         """
-        route = ("road_B", "road_A")
         with self._lock:
             if self._closed:
                 raise ValueError("simulation session is closed")
             assert self._check_rep()
             assert self._policy_sim is not None
             assert self._fixed_sim is not None
-            if not self._policy_sim._route_is_valid(route):
-                raise ValueError("emergency route ('road_B', 'road_A') is not valid on active roadnet")
+            if self._policy_sim._route_is_valid(("road_w_in", "road_mid_e", "road_e_out")):
+                route: tuple[str, ...] = ("road_w_in", "road_mid_e", "road_e_out")
+            elif self._policy_sim._route_is_valid(("road_B", "road_A")):
+                route = ("road_B", "road_A")
+            else:
+                raise ValueError("no supported emergency route exists on active roadnet")
 
-            lane_key = self._policy_sim._lane_keys_by_road["road_B"][0]
+            entry_road = route[0]
+            lane_key = self._policy_sim._lane_keys_by_road[entry_road][0]
             vehicle_id = f"emg_manual_{self._manual_emg_seq}"
             template = Vehicle(
                 id=vehicle_id,
@@ -759,7 +854,7 @@ class SimulationSession:
             pol_pos = self._find_emergency_spawn_position(self._policy_sim, lane_key, template)
             fix_pos = self._find_emergency_spawn_position(self._fixed_sim, lane_key, template)
             if pol_pos is None or fix_pos is None:
-                raise ValueError("no free space on road_B to inject emergency vehicle")
+                raise ValueError(f"no free space on {entry_road} to inject emergency vehicle")
 
             for sim, pos in ((self._policy_sim, pol_pos), (self._fixed_sim, fix_pos)):
                 veh = Vehicle(
@@ -785,7 +880,7 @@ class SimulationSession:
             data["emergency_spawned"] = {
                 "spawned": True,
                 "vehicle_id": vehicle_id,
-                "road_id": "road_B",
+                "road_id": entry_road,
                 "position": round(pol_pos, 2),
             }
             assert self._check_rep()
@@ -956,8 +1051,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--preset",
         choices=sorted(_VALID_PRESETS),
-        default="rush",
-        help="Initial demo preset (default: rush).",
+        default="arterial",
+        help="Initial demo preset (default: arterial).",
     )
     return parser.parse_args(list(argv) if argv is not None else None)
 

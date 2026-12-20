@@ -249,3 +249,31 @@ def test_http_endpoints_and_clean_shutdown_leave_no_leaked_threads() -> None:
 
     after_threads = {t.name for t in threading.enumerate() if t.name.startswith("agent-")}
     assert after_threads - before_threads == set()
+
+
+def test_arterial_preset_layout_fixed_view_and_emg_trigger() -> None:
+    """Verify arterial preset exposes 14 rules, geometry, fixed_view, and spawns on road_w_in."""
+    session = SimulationSession(preset="arterial")
+    try:
+        snap = session.snapshot()
+        assert snap["preset"] == "arterial"
+        assert len(snap["rules"]) == 14
+        assert len(snap["network"]["roads"]) == 14
+        assert len(snap["network"]["intersections"]) == 8
+        assert sum(1 for i in snap["network"]["intersections"] if not i["virtual"]) == 2
+        assert sum(1 for i in snap["network"]["intersections"] if i["virtual"]) == 6
+        assert all("x" in i and "y" in i for i in snap["network"]["intersections"])
+        assert "fixed_view" in snap
+        assert len(snap["fixed_view"]["intersections"]) == 8
+        # Only signalized intersections get active worker threads.
+        assert len(session._workers) == 2
+
+        spawned = session.spawn_emergency()
+        assert spawned["emergency_spawned"]["spawned"] is True
+        assert spawned["emergency_spawned"]["road_id"] == "road_w_in"
+        after = session.step(1)
+        r1 = next(rule for rule in after["rules"] if rule["id"] == "r1")
+        assert r1["fire_count"] >= 1
+        assert r1["effective_count"] >= 1
+    finally:
+        session.close()
