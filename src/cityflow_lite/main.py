@@ -44,12 +44,12 @@ class RunResult:
 
     AF: Represents the aggregate outcome and action event history of one
         fixed-time or policy-controlled simulation run.
-    RI: mode is 'fixed-time' or 'policy'; counts and steps are non-negative
-        integers; average_travel_time is finite and non-negative;
+    RI: mode is 'fixed-time' or 'policy'; counts, steps, and runtime_errors are
+        non-negative integers; average_travel_time is finite and non-negative;
         event_log is a valid EventLog with len(events) == rules_fired and
         applied event count == actions_applied <= rules_fired.
     Args: mode, steps, average_travel_time, unfinished_vehicles, rules_fired,
-        actions_applied, and event_log.
+        actions_applied, event_log, and optional runtime_errors (default 0).
     Returns: A frozen RunResult snapshot.
     Raises: ValueError if any metric or invariant constraint is violated.
     Requires (pre): All supplied fields have their declared types.
@@ -186,10 +186,11 @@ def run_policy(
     step_timeout: Maximum seconds to wait for workers on each lockstep barrier.
     Returns: Immutable RunResult with travel metrics, rule/action counts, and EventLog.
     Raises: ValueError if steps or step_timeout is invalid; RuntimeError if a
-        lockstep barrier times out; AssertionError if invariants fail.
+        lockstep barrier times out or any worker fails to shut down cleanly
+        when no primary exception is active; AssertionError if invariants fail.
     Requires (pre): roadnet and all rules satisfy their representation invariants.
-    Ensures (post): All worker threads are stopped and joined before returning;
-        returned RunResult satisfies its representation invariant.
+    Ensures (post): All started daemon worker threads are signaled to stop and
+        joined up to the shutdown timeout; returned RunResult satisfies its RI.
     """
     assert isinstance(roadnet, RoadNet) and roadnet._check_rep()
     rule_tuple = tuple(rules)

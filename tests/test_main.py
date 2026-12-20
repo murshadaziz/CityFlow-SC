@@ -4,7 +4,6 @@ from dataclasses import FrozenInstanceError
 import json
 from pathlib import Path
 import threading
-import time
 
 import pytest
 
@@ -336,31 +335,72 @@ def test_companion_path_overrides_malformed_json_and_cli_error_exit(
 def test_barrier_timeout_is_not_masked_and_joins_other_workers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Ensure barrier timeout raises RuntimeError without being masked by cleanup.
+    """Ensure barrier timeout raises RuntimeError without masking and joins peers.
 
     Args: monkeypatch: Pytest monkeypatch fixture.
     Returns: None.
-    Raises: AssertionError if RuntimeError is masked or daemon flag is unset.
-    Requires (pre): A slow worker blocks longer than step_timeout.
-    Ensures (post): Original RuntimeError propagates and non-stuck workers finish.
+    Raises: AssertionError if RuntimeError is masked, daemon flag is unset, or
+        non-stuck peer workers remain alive after cleanup.
+    Requires (pre): One slow worker blocks longer than step_timeout and join timeout.
+    Ensures (post): Original RuntimeError propagates, workers are daemon threads,
+        peer workers are joined, and the stuck worker exits once unblocked.
     """
     roadnet, flows, config, rules = _sample_inputs()
     release_slow = threading.Event()
     original_worker_cls = main_module.IntersectionAgentWorker
+    created_workers: list[main_module.IntersectionAgentWorker] = []
 
     class _SlowWorker(original_worker_cls):
         def __init__(self, *args, **kwargs):
             if kwargs.get("intersection_id") == "int_1":
                 def slow_eval(rule, telemetry):
-                    release_slow.wait(timeout=0.5)
+                    release_slow.wait(timeout=3.0)
                     return None
                 kwargs["evaluator"] = slow_eval
             super().__init__(*args, **kwargs)
+            created_workers.append(self)
+
+        def join(self, timeout: float | None = None) -> None:
+            # Keep the stuck-worker test fast while still exercising the stuck path.
+            super().join(timeout=0.05 if self.intersection_id == "int_1" else timeout)
 
     monkeypatch.setattr(main_module, "IntersectionAgentWorker", _SlowWorker)
     try:
         with pytest.raises(RuntimeError, match="timed out"):
             run_policy(roadnet, flows, config, rules, steps=5, step_timeout=0.05)
+
+        assert len(created_workers) == len(roadnet.get_intersections())
+        assert all(worker.daemon for worker in created_workers)
+        peers = [w for w in created_workers if w.intersection_id != "int_1"]
+        assert all(not peer.is_alive() for peer in peers)
+        stuck = next(w for w in created_workers if w.intersection_id == "int_1")
+        assert stuck.is_alive()
     finally:
         release_slow.set()
-        time.sleep(0.05)
+        for worker in created_workers:
+            original_worker_cls.join(worker, timeout=1.0)
+            assert not worker.is_alive()
+
+
+def test_worker_runtime_errors_are_counted_and_reported() -> None:
+    """Count worker DSLRuntimeErrors in RunResult and surface a report warning.
+
+    Args: None.
+    Returns: None.
+    Raises: AssertionError if runtime errors are omitted from RunResult or report.
+    Requires (pre): A rule references an unknown lane id so evaluation fails at runtime.
+    Ensures (post): RunResult.runtime_errors records all errors and format_report warns.
+    """
+    roadnet, flows, config, _ = _sample_inputs()
+    bad_rules, issues = build_policy(
+        "RULE bad: IF waiting(lane_missing) > 0 THEN next_phase(int_1)\n"
+    )
+    assert issues == ()
+
+    fixed = run_fixed_time(roadnet, flows, config, steps=5)
+    policy = run_policy(roadnet, flows, config, bad_rules, steps=5)
+    assert policy.runtime_errors == 5
+    assert policy.rules_fired == 0
+
+    report = format_report(fixed, policy)
+    assert "Warning: 5 worker rule evaluation error(s)" in report
