@@ -17,5 +17,5 @@
 - [x] Task 12: Demo
 - [x] Task 13a: UML and architecture docs
 - [x] Task 13b: Thread safety doc
-- [ ] Task 13c: Concept mapping and bug log
+- [x] Task 13c: Concept mapping and bug log
 - [ ] Task 14: Final check
