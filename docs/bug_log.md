@@ -157,3 +157,28 @@ Lack of per-pass lane-block memoization inside `_release_pending_spawns()`, an i
 - Extracted `_lane_waiting_counts_unchecked()` used by both `telemetry()` and `get_lane_waiting_vehicle_count()` to eliminate duplicate `_check_rep()` invocations.
 - Cached verified frozen completed vehicle IDs in `_verified_finished_ids` and read frozen attributes directly (`lane.capacity`, `lane.length`, `intersection.road_links`) inside `_check_rep()` while keeping every invariant check active.
 - Result: 300-step combined fixed + policy runtime with assertions ON dropped to **~1.61s** (~10× faster).
+
+---
+
+## Bug 7: Single-Link `EMERGENCY_GREEN` Deadlocked Ambulances Behind Queued Turning Cars on Shared Approach Roads
+
+- **Origin:** `Simulator._nearest_emergency_movement()` (`src/cityflow_lite/simulator.py`)
+- **Component:** `src/cityflow_lite/simulator.py` (`_nearest_emergency_movement`)
+- **Fix Commit:** `92f5119` — `feat(examples): add twin 4-way bidirectional arterial scenario, 14-rule policy, and approach-wide emergency green`
+- **Guarding Test:** `tests/test_simulator_actions.py::test_emergency_opens_full_approach_to_prevent_turning_car_deadlock`
+
+### Symptom & Reproduction
+On the twin 4-way bidirectional arterial (`examples/arterial_roadnet.json`), a straight-through emergency ambulance on `road_w_in` (or `road_mid_e`) approached `int_1` (or `int_2`) behind a queued left-turning car heading to `road_n1_out` (or `road_n2_out`). When `EMERGENCY_GREEN` triggered, the intersection froze in emergency mode for **3,558 of 3,600 steps**, trapping all NS cross-traffic (`unfinished_vehicles = 456` vs `101` fixed-time).
+
+### Localization via Runtime Trace
+Inspecting the head of `road_mid_e` at step 80 showed:
+- Active emergency override: `emergency_link_indices = (6,)` (`road_mid_e -> road_e_out` straight only).
+- Front vehicle at position `300.0m`: `flow_2_3` targeting `road_n2_out` (link `8`, left turn).
+Because link `8` remained closed while link `6` stayed locked open for the blocked ambulance behind it, neither vehicle could ever move.
+
+### Root Cause
+`_nearest_emergency_movement()` returned only the single `(intersection_id, start_road, end_road)` movement tuple of the emergency vehicle, blocking queued vehicles ahead of it on the same approach road that needed to turn.
+
+### Resolution
+- Updated `_nearest_emergency_movement()` to return all link indices originating from the nearest emergency vehicle's approach road (`link.start_road == start_road`) while keeping all competing approaches closed.
+- Result on the twin 4-way arterial (3,600 steps, `-O`): emergency preemption cleanly cleared every ambulance (~5.4s per ambulance at `int_1`, ~6.4s at `int_2`), cutting average travel time from `95.76s` to **`73.62s` (-23.1%)** and unfinished vehicles from `101` to **`78` (-22.8%)**.
