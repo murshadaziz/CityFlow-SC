@@ -193,21 +193,21 @@ def _load_preset_inputs(
     rush_flows: list[dict[str, object]] = [
         {
             "vehicle": dict(_STD_VEHICLE_TEMPLATE),
-            "route": ["road_A", "road_C"],
+            "route": ["road_B", "road_A", "road_C"],
             "interval": 2.0,
             "startTime": 0.0,
             "endTime": -1,
         },
         {
             "vehicle": dict(_STD_VEHICLE_TEMPLATE),
-            "route": ["road_B", "road_D"],
+            "route": ["road_A", "road_C", "road_D"],
             "interval": 2.0,
             "startTime": 0.0,
             "endTime": -1,
         },
         {
             "vehicle": dict(_STD_VEHICLE_TEMPLATE),
-            "route": ["road_C"],
+            "route": ["road_D", "road_B", "road_A"],
             "interval": 3.0,
             "startTime": 0.0,
             "endTime": -1,

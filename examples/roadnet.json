@@ -14,8 +14,8 @@
     },
     {
       "id": "road_B",
-      "startIntersection": "int_1",
-      "endIntersection": "int_3",
+      "startIntersection": "int_3",
+      "endIntersection": "int_1",
       "lanes": [
         {
           "id": "lane_N1",
@@ -43,8 +43,8 @@
     },
     {
       "id": "road_D",
-      "startIntersection": "int_3",
-      "endIntersection": "int_4",
+      "startIntersection": "int_4",
+      "endIntersection": "int_3",
       "lanes": [
         {
           "id": "lane_E2",
@@ -59,22 +59,17 @@
       "id": "int_1",
       "roadLinks": [
         {
-          "startRoad": "road_A",
-          "endRoad": "road_B",
-          "type": "go_straight"
-        },
-        {
           "startRoad": "road_B",
           "endRoad": "road_A",
-          "type": "turn_left"
+          "type": "turn_right"
         }
       ],
       "trafficLight": {
         "lightphases": [
-          {"time": 30.0, "availableRoadLinks": [1], "name": "NS_GREEN"},
-          {"time": 3.0, "availableRoadLinks": [1], "name": "NS_YELLOW"},
-          {"time": 30.0, "availableRoadLinks": [0], "name": "EW_GREEN"},
-          {"time": 3.0, "availableRoadLinks": [0], "name": "EW_YELLOW"}
+          {"time": 30.0, "availableRoadLinks": [0], "name": "NS_GREEN"},
+          {"time": 3.0, "availableRoadLinks": [0], "name": "NS_YELLOW"},
+          {"time": 30.0, "availableRoadLinks": [], "name": "EW_GREEN"},
+          {"time": 3.0, "availableRoadLinks": [], "name": "EW_YELLOW"}
         ]
       }
     },
@@ -84,18 +79,13 @@
         {
           "startRoad": "road_A",
           "endRoad": "road_C",
-          "type": "go_straight"
-        },
-        {
-          "startRoad": "road_C",
-          "endRoad": "road_A",
-          "type": "turn_left"
+          "type": "turn_right"
         }
       ],
       "trafficLight": {
         "lightphases": [
-          {"time": 30.0, "availableRoadLinks": [1], "name": "NS_GREEN"},
-          {"time": 3.0, "availableRoadLinks": [1], "name": "NS_YELLOW"},
+          {"time": 30.0, "availableRoadLinks": [], "name": "NS_GREEN"},
+          {"time": 3.0, "availableRoadLinks": [], "name": "NS_YELLOW"},
           {"time": 30.0, "availableRoadLinks": [0], "name": "EW_GREEN"},
           {"time": 3.0, "availableRoadLinks": [0], "name": "EW_YELLOW"}
         ]
@@ -105,20 +95,15 @@
       "id": "int_3",
       "roadLinks": [
         {
-          "startRoad": "road_B",
-          "endRoad": "road_D",
-          "type": "go_straight"
-        },
-        {
           "startRoad": "road_D",
           "endRoad": "road_B",
-          "type": "turn_left"
+          "type": "turn_right"
         }
       ],
       "trafficLight": {
         "lightphases": [
-          {"time": 30.0, "availableRoadLinks": [1], "name": "NS_GREEN"},
-          {"time": 3.0, "availableRoadLinks": [1], "name": "NS_YELLOW"},
+          {"time": 30.0, "availableRoadLinks": [], "name": "NS_GREEN"},
+          {"time": 3.0, "availableRoadLinks": [], "name": "NS_YELLOW"},
           {"time": 30.0, "availableRoadLinks": [0], "name": "EW_GREEN"},
           {"time": 3.0, "availableRoadLinks": [0], "name": "EW_YELLOW"}
         ]
@@ -130,20 +115,15 @@
         {
           "startRoad": "road_C",
           "endRoad": "road_D",
-          "type": "go_straight"
-        },
-        {
-          "startRoad": "road_D",
-          "endRoad": "road_C",
-          "type": "turn_left"
+          "type": "turn_right"
         }
       ],
       "trafficLight": {
         "lightphases": [
-          {"time": 30.0, "availableRoadLinks": [1], "name": "NS_GREEN"},
-          {"time": 3.0, "availableRoadLinks": [1], "name": "NS_YELLOW"},
-          {"time": 30.0, "availableRoadLinks": [0], "name": "EW_GREEN"},
-          {"time": 3.0, "availableRoadLinks": [0], "name": "EW_YELLOW"}
+          {"time": 30.0, "availableRoadLinks": [0], "name": "NS_GREEN"},
+          {"time": 3.0, "availableRoadLinks": [0], "name": "NS_YELLOW"},
+          {"time": 30.0, "availableRoadLinks": [], "name": "EW_GREEN"},
+          {"time": 3.0, "availableRoadLinks": [], "name": "EW_YELLOW"}
         ]
       }
     }
