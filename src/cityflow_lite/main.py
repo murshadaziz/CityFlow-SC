@@ -481,6 +481,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     Ensures (post): Prints the formatted fixed-time vs policy report on success,
         or a concise error message to stderr with exit code 1 on failure.
     """
+    assert argv is None or all(isinstance(item, str) for item in argv)
     args = parse_args(argv)
     try:
         fixed, policy = run_demo(
