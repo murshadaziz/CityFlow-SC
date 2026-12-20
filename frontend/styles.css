@@ -556,6 +556,10 @@ textarea:focus-visible {
   white-space: nowrap;
 }
 
+.load-pill[hidden] {
+  display: none;
+}
+
 .view-switcher {
   pointer-events: auto;
   display: inline-flex;

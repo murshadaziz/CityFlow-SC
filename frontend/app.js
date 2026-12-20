@@ -167,6 +167,9 @@
     dom.viewSwitcher.querySelectorAll(".view-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.view === mode);
     });
+    if (dom.stageLoadPill) {
+      dom.stageLoadPill.hidden = mode === "split";
+    }
   }
 
   /* ------------------------------------------------------------------------
@@ -720,9 +723,9 @@
     ctx.clip();
 
     const bounds = computeWorldBounds(intersections);
-    const padTop = isSplit ? 30 : 62;
-    const padBottom = isSplit ? 18 : 54;
-    const padX = isSplit ? 46 : 62;
+    const padTop = isSplit ? (isFixed ? 34 : 36) : 62;
+    const padBottom = isSplit ? (isFixed ? 58 : 26) : 58;
+    const padX = isSplit ? 48 : 66;
     const { project, scale } = makeProjector(bounds, rect, state.isoBlend, padTop, padBottom, padX);
 
     const nodePos = new Map();
@@ -1062,11 +1065,11 @@
         }
         const tag = inter.id.replace(/^v_/, "").toUpperCase();
         ctx.save();
-        ctx.font = `500 ${isSplit ? 8.5 : 9.5}px "JetBrains Mono", monospace`;
-        ctx.fillStyle = COLORS.dim;
+        ctx.font = `600 ${isSplit ? 8.5 : 9.5}px "JetBrains Mono", monospace`;
+        ctx.fillStyle = COLORS.muted;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(tag, pt.x + ox * (isSplit ? 12 : 16), pt.y + oy * (isSplit ? 12 : 16));
+        ctx.fillText(tag, pt.x + ox * (isSplit ? 11 : 15), pt.y + oy * (isSplit ? 11 : 15));
         ctx.restore();
         continue;
       }
@@ -1213,7 +1216,7 @@
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       ctx.fillStyle = isFixed ? COLORS.muted : COLORS.accent;
-      ctx.fillText(`${label}  ·  ${vehicles.length} ACT · ${waitCnt} WAIT`, rect.x + 16, rect.y + (isSplit ? 10 : 48));
+      ctx.fillText(`${label}  ·  ${vehicles.length} ACT · ${waitCnt} WAIT`, rect.x + 16, rect.y + (isSplit ? 14 : 48));
       ctx.restore();
     }
 
