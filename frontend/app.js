@@ -1,6 +1,6 @@
 /* ==========================================================================
    CityFlow-Lite — Chronometric Cartography Client
-   60fps Canvas Interpolation · Golden-Ratio Geometry · Lockstep API Bridge
+   Coordinate-Driven Bidirectional 4-Way Renderer · Policy / Fixed / Split
    ========================================================================== */
 
 (() => {
@@ -11,29 +11,21 @@
     void: "#0F1114",
     stage: "#13161A",
     road: "#1F252E",
-    roadEdge: "#363F4D",
-    laneDash: "rgba(138, 147, 162, 0.36)",
-    nodeFill: "#1E242D",
-    nodeStroke: "#3B4452",
+    roadEdge: "#343D4B",
+    median: "rgba(217, 155, 38, 0.34)",
+    laneDash: "rgba(138, 147, 162, 0.34)",
+    crosswalk: "rgba(232, 236, 242, 0.24)",
+    junctionFill: "#1A2029",
+    junctionStroke: "#3B4452",
     ink: "#E8ECF2",
-    vehicleMoving: "rgba(154, 165, 181, 0.82)",
+    vehicleMoving: "rgba(168, 179, 195, 0.88)",
     muted: "#8A93A2",
-    dim: "#626D7D",
+    dim: "#5E6877",
     accent: "#2EBD85",
-    accentSoft: "rgba(46, 189, 133, 0.28)",
-    accentWash: "rgba(46, 189, 133, 0.09)",
+    accentSoft: "rgba(46, 189, 133, 0.26)",
     amber: "#D99B26",
-    amberSoft: "rgba(217, 155, 38, 0.28)",
     crimson: "#D45D5D",
-    crimsonSoft: "rgba(212, 93, 93, 0.28)",
-  };
-
-  // Canonical 2x2 intersection coordinates in normalized unit space
-  const NODE_LAYOUT = {
-    int_1: { gx: 0, gy: 0 },
-    int_2: { gx: 1, gy: 0 },
-    int_3: { gx: 0, gy: 1 },
-    int_4: { gx: 1, gy: 1 },
+    divider: "#2B313B",
   };
 
   const REDUCED_MOTION = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -42,6 +34,10 @@
     canvas: document.getElementById("network-canvas"),
     stagePane: document.getElementById("stage-pane"),
     stageSkeleton: document.getElementById("stage-skeleton"),
+    stageLoadPill: document.getElementById("stage-load-pill"),
+    stageHint: document.getElementById("stage-hint"),
+    stageTooltip: document.getElementById("stage-tooltip"),
+    viewSwitcher: document.getElementById("view-switcher"),
     stepReadout: document.getElementById("step-readout"),
     clockReadout: document.getElementById("clock-readout"),
     liveDot: document.getElementById("live-dot"),
@@ -86,6 +82,7 @@
   const state = {
     snapshot: null,
     prevVehicles: new Map(),
+    prevFixedVehicles: new Map(),
     lastUpdateAt: performance.now(),
     stepDurationMs: 250,
     running: false,
@@ -94,6 +91,7 @@
     timerId: null,
     iso: false,
     isoBlend: 0,
+    viewMode: "policy", // "policy" | "fixed" | "split"
     selectedIntersection: null,
     hoveredRuleTargets: new Set(),
     hoveredRuleActive: false,
@@ -101,7 +99,7 @@
     lastAppliedKeys: new Set(),
     editorOpen: false,
     renderedRulesKey: "",
-    nodeScreenPositions: new Map(),
+    hitTargets: [], // populated per draw for crisp click & hover hit-testing
     canvasW: 0,
     canvasH: 0,
   };
@@ -147,14 +145,15 @@
   }
 
   /* ------------------------------------------------------------------------
-     Preset Segmented Control Thumb
+     Preset & View Mode Switchers
      ------------------------------------------------------------------------ */
 
   function syncPresetThumb(activePreset) {
+    const displayPreset = activePreset === "emergency" ? "rush" : activePreset;
     const buttons = Array.from(dom.presetSwitcher.querySelectorAll(".preset-btn"));
     let targetBtn = null;
     for (const btn of buttons) {
-      const match = btn.dataset.preset === activePreset;
+      const match = btn.dataset.preset === displayPreset;
       btn.classList.toggle("active", match);
       if (match) targetBtn = btn;
     }
@@ -163,21 +162,30 @@
     dom.presetThumb.style.transform = `translate3d(${targetBtn.offsetLeft - 3}px, 0, 0)`;
   }
 
+  function setViewMode(mode) {
+    state.viewMode = mode;
+    dom.viewSwitcher.querySelectorAll(".view-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.view === mode);
+    });
+  }
+
   /* ------------------------------------------------------------------------
      State Ingestion & DOM Updates
      ------------------------------------------------------------------------ */
 
   function ingestSnapshot(nextSnap) {
     const now = performance.now();
-    // Snapshot previous vehicle positions for smooth 60fps interpolation
     const prevMap = new Map();
+    const prevFixMap = new Map();
     if (state.snapshot && nextSnap.step > state.snapshot.step) {
-      for (const v of state.snapshot.vehicles) {
-        prevMap.set(v.id, v);
+      for (const v of state.snapshot.vehicles) prevMap.set(v.id, v);
+      if (state.snapshot.fixed_view && state.snapshot.fixed_view.vehicles) {
+        for (const v of state.snapshot.fixed_view.vehicles) prevFixMap.set(v.id, v);
       }
       state.stepDurationMs = Math.max(90, Math.min(900, 1000 / state.speed));
     }
     state.prevVehicles = prevMap;
+    state.prevFixedVehicles = prevFixMap;
     state.lastUpdateAt = now;
 
     // Emit kinetic phi-impulse rings ONLY on effective state changes.
@@ -211,6 +219,17 @@
     dom.clockReadout.textContent = formatTimeOfDay(nextSnap.time_of_day);
     dom.ruleCount.textContent = String(nextSnap.rules.length);
 
+    const activeCount = nextSnap.vehicles.length;
+    const waitCount = nextSnap.vehicles.filter((v) => v.waiting).length;
+    dom.stageLoadPill.textContent = `LOAD ${activeCount} · ${waitCount} WAIT`;
+
+    if (dom.stageHint) {
+      const hasVirtual = nextSnap.network.intersections.some((i) => i.virtual);
+      dom.stageHint.textContent = hasVirtual
+        ? "TWIN 4-WAY ARTERIAL · 300M / ARM"
+        : "2x2 LOOP · 300M / ROAD";
+    }
+
     renderRules(nextSnap.rules);
     renderTelemetry(nextSnap.metrics);
     renderEventStream(nextSnap.recent_events);
@@ -239,7 +258,6 @@
   }
 
   function renderRules(rules) {
-    // Float effective > noop > hold > previously fired > idle so active controls never hide.
     const sorted = [...rules].sort((a, b) => {
       const rank = (r) => {
         if (r.effective_now) return 0;
@@ -425,8 +443,7 @@
     dom.sparkDot.setAttribute("fill", strokeColor);
     dom.sparkDot.setAttribute("opacity", "1");
 
-    const area =
-      `${toLine(policyPts)} L${lastPt[0].toFixed(1)},${h} L${policyPts[0][0].toFixed(1)},${h} Z`;
+    const area = `${toLine(policyPts)} L${lastPt[0].toFixed(1)},${h} L${policyPts[0][0].toFixed(1)},${h} Z`;
     dom.sparkArea.setAttribute("d", area);
   }
 
@@ -435,7 +452,6 @@
       dom.eventStream.innerHTML = '<div class="stream-empty mono">READY · PRESS RUN</div>';
       return;
     }
-    // Collapse consecutive identical events so repeated idempotent actions don't spam 3 lines.
     const collapsed = [];
     for (const ev of events) {
       const sig = `${ev.intersection_id}|${ev.rule_id}|${ev.action_name}|${(ev.args || []).join(",")}|${ev.applied}|${Boolean(ev.effective)}`;
@@ -555,6 +571,8 @@
       state.lastAppliedKeys.clear();
       state.impulses = [];
       state.renderedRulesKey = "";
+      state.selectedIntersection = null;
+      dom.focusChip.hidden = true;
       dom.dslTextarea.value = snap.policy_text;
       hideEditorStatus();
       ingestSnapshot(snap);
@@ -615,12 +633,12 @@
   async function handleApplyDsl() {
     const ok = await handleValidateDsl();
     if (!ok) return;
-    await doReset(state.snapshot ? state.snapshot.preset : "rush", dom.dslTextarea.value);
+    await doReset(state.snapshot ? state.snapshot.preset : "arterial", dom.dslTextarea.value);
     setEditorOpen(false);
   }
 
   /* ------------------------------------------------------------------------
-     High-DPI Canvas Renderer (Golden-Ratio 2x2 Network + Optional Isometric)
+     Coordinate-Driven Bidirectional 4-Way CityFlow Renderer
      ------------------------------------------------------------------------ */
 
   function resizeCanvas() {
@@ -633,339 +651,354 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
-  function projectPoint(wx, wy, w, h, isoT) {
-    // Center world square around (0.5, 0.5) using golden-ratio frame proportion
-    const span = Math.min(w, h) * 0.60;
-    const cx = w * 0.5;
-    const cy = h * 0.5;
-    const lx = (wx - 0.5) * span;
-    const ly = (wy - 0.5) * span;
-
-    // Smooth blend between crisp 2D orthographic and elevated isometric plane
-    const rot = -Math.PI / 5.5 * isoT;
-    const rx = lx * Math.cos(rot) - ly * Math.sin(rot);
-    const ry = lx * Math.sin(rot) + ly * Math.cos(rot);
-    const squashY = 1 - 0.34 * isoT;
-    return { x: cx + rx, y: cy + ry * squashY };
+  function computeWorldBounds(intersections) {
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const inter of intersections) {
+      const ix = typeof inter.x === "number" ? inter.x : 0;
+      const iy = typeof inter.y === "number" ? inter.y : 0;
+      if (ix < minX) minX = ix;
+      if (ix > maxX) maxX = ix;
+      if (iy < minY) minY = iy;
+      if (iy > maxY) maxY = iy;
+    }
+    if (!isFinite(minX)) return { minX: 0, maxX: 300, minY: 0, maxY: 300, spanX: 300, spanY: 300 };
+    return {
+      minX,
+      maxX,
+      minY,
+      maxY,
+      spanX: Math.max(1, maxX - minX),
+      spanY: Math.max(1, maxY - minY),
+    };
   }
 
-  function drawRoadNetwork(now) {
-    const w = state.canvasW;
-    const h = state.canvasH;
-    if (w < 2 || h < 2) return;
+  function makeProjector(bounds, rect, isoT, padTop, padBottom, padX) {
+    const availW = Math.max(60, rect.w - padX * 2);
+    const availH = Math.max(60, rect.h - padTop - padBottom);
+    const scale = Math.min(availW / bounds.spanX, availH / bounds.spanY);
+    const midWX = (bounds.minX + bounds.maxX) * 0.5;
+    const midWY = (bounds.minY + bounds.maxY) * 0.5;
+    const cx = rect.x + rect.w * 0.5;
+    const cy = rect.y + padTop + availH * 0.5;
 
-    ctx.clearRect(0, 0, w, h);
+    const rot = -0.22 * Math.PI * 0.5 * isoT;
+    const cosR = Math.cos(rot);
+    const sinR = Math.sin(rot);
+    const squashY = 1 - 0.30 * isoT;
 
-    // Smooth isometric blend transition
-    const targetIso = state.iso ? 1 : 0;
-    if (REDUCED_MOTION) {
-      state.isoBlend = targetIso;
-    } else {
-      state.isoBlend += (targetIso - state.isoBlend) * 0.14;
-      if (Math.abs(targetIso - state.isoBlend) < 0.002) state.isoBlend = targetIso;
-    }
+    const project = (wx, wy) => {
+      const lx = (wx - midWX) * scale;
+      const ly = (wy - midWY) * scale;
+      const rx = lx * cosR - ly * sinR;
+      const ry = lx * sinR + ly * cosR;
+      return { x: cx + rx, y: cy + ry * squashY };
+    };
+    return { project, scale };
+  }
 
+  function pointToSegmentDist(px, py, x1, y1, x2, y2) {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq === 0) return Math.hypot(px - x1, py - y1);
+    const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  }
+
+  function drawSceneIntoRect(rect, intersections, vehicles, prevVehMap, now, options) {
     const snap = state.snapshot;
     if (!snap) return;
+    const roads = snap.network.roads;
+    const { isSplit, label, isFixed, recordHits } = options;
 
-    const isoT = state.isoBlend;
-    const nodes = {};
-    for (const [iid, pos] of Object.entries(NODE_LAYOUT)) {
-      const p = projectPoint(pos.gx, pos.gy, w, h, isoT);
-      nodes[iid] = p;
-      state.nodeScreenPositions.set(iid, p);
-    }
-
-    // Subtle calibration crosshairs
     ctx.save();
-    ctx.strokeStyle = "rgba(138, 147, 162, 0.065)";
-    ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(w * 0.5, 24);
-    ctx.lineTo(w * 0.5, h - 24);
-    ctx.moveTo(24, h * 0.5);
-    ctx.lineTo(w - 24, h * 0.5);
-    ctx.stroke();
-    ctx.restore();
+    ctx.rect(rect.x, rect.y, rect.w, rect.h);
+    ctx.clip();
 
-    const roadWidth = Math.max(44, Math.min(60, Math.min(w, h) * 0.094));
-    const nodeRadius = roadWidth * 0.60;
-    const isFiltering = state.hoveredRuleActive || Boolean(state.selectedIntersection);
+    const bounds = computeWorldBounds(intersections);
+    const padTop = isSplit ? 30 : 62;
+    const padBottom = isSplit ? 18 : 54;
+    const padX = isSplit ? 46 : 62;
+    const { project, scale } = makeProjector(bounds, rect, state.isoBlend, padTop, padBottom, padX);
 
-    // Aggregate per-road live telemetry so DSL conditions are directly verifiable on canvas.
-    const roadStats = new Map();
-    for (const road of snap.network.roads) {
-      const vehs = snap.vehicles.filter((v) => v.road_id === road.id);
-      const waiting = vehs.filter((v) => v.waiting).length;
-      const avgSpeed = vehs.length
-        ? vehs.reduce((sum, v) => sum + v.speed, 0) / vehs.length
-        : 0;
-      const totalLen = road.lanes.reduce((sum, l) => sum + (l.length || 300), 0) || 300;
-      const density = vehs.reduce((sum, v) => sum + (v.length || 4), 0) / totalLen;
-      roadStats.set(road.id, { count: vehs.length, waiting, avgSpeed, density });
+    const nodePos = new Map();
+    const interById = new Map();
+    for (const inter of intersections) {
+      nodePos.set(inter.id, project(inter.x, inter.y));
+      interById.set(inter.id, inter);
     }
 
+    // Detect opposite road pairs to build authentic right-hand bidirectional carriageways
+    const roadKeySet = new Set(roads.map((r) => `${r.start_intersection}->${r.end_intersection}`));
+    const hasOpposite = (road) => roadKeySet.has(`${road.end_intersection}->${road.start_intersection}`);
+    const hasAnyBidirectional = roads.some(hasOpposite);
+
+    const armPx = 300 * scale;
+    const carriageW = hasAnyBidirectional
+      ? Math.max(12, Math.min(26, armPx * 0.125))
+      : Math.max(26, Math.min(44, armPx * 0.14));
+    const medianGap = hasAnyBidirectional ? Math.max(3, Math.min(6, carriageW * 0.24)) : 0;
+    const halfCorridor = hasAnyBidirectional ? carriageW + medianGap * 0.5 : carriageW * 0.5;
+    const boxHalf = halfCorridor + (hasAnyBidirectional ? 3 : 2);
+    const stopClear = boxHalf + (hasAnyBidirectional ? 14 : 6);
+    const crosswalkNear = boxHalf + 3;
+    const crosswalkFar = boxHalf + Math.max(8, Math.min(11, armPx * 0.055));
+
+    const roadById = new Map(roads.map((r) => [r.id, r]));
     const roadHighlighted = (road) => {
-      if (!state.hoveredRuleActive) return true;
+      if (isFixed || !state.hoveredRuleActive) return true;
       if (state.hoveredRuleTargets.has(road.id)) return true;
       return road.lanes.some((l) => state.hoveredRuleTargets.has(l.id));
     };
-
+    const isFiltering = !isFixed && (state.hoveredRuleActive || Boolean(state.selectedIntersection));
     const nodeHighlighted = (iid) => {
+      if (isFixed) return true;
       if (state.hoveredRuleActive) return state.hoveredRuleTargets.has(iid);
       if (state.selectedIntersection) return state.selectedIntersection === iid;
       return true;
     };
 
-    // 1. Draw recessed graphite roadbeds, lane dividers, chevrons, outward labels, and stop bars
-    for (const road of snap.network.roads) {
-      const p0 = nodes[road.start_intersection];
-      const p1 = nodes[road.end_intersection];
-      if (!p0 || !p1) continue;
-
+    // Helper returning shifted centerline endpoints for any directed road
+    const roadGeom = (road) => {
+      const p0 = nodePos.get(road.start_intersection);
+      const p1 = nodePos.get(road.end_intersection);
+      if (!p0 || !p1) return null;
       const dx = p1.x - p0.x;
       const dy = p1.y - p0.y;
       const len = Math.hypot(dx, dy) || 1;
       const ux = dx / len;
       const uy = dy / len;
-      const nx = -uy;
-      const ny = ux;
+      // Right-hand normal in screen Y-down coords
+      const rx = -uy;
+      const ry = ux;
+      const bidir = hasOpposite(road);
+      const latOffset = bidir ? carriageW * 0.5 + medianGap * 0.5 : 0;
+      const s0 = { x: p0.x + rx * latOffset, y: p0.y + ry * latOffset };
+      const s1 = { x: p1.x + rx * latOffset, y: p1.y + ry * latOffset };
+      return { p0, p1, s0, s1, ux, uy, rx, ry, len, bidir, latOffset };
+    };
 
-      const isLit = roadHighlighted(road);
-      const laneCount = Math.max(1, road.lanes.length);
-      const laneW = roadWidth / laneCount;
+    // 1. Subtle median dividers drawn once per undirected bidirectional pair
+    const drawnPairs = new Set();
+    for (const road of roads) {
+      if (!hasOpposite(road)) continue;
+      const pairKey = [road.start_intersection, road.end_intersection].sort().join("|");
+      if (drawnPairs.has(pairKey)) continue;
+      drawnPairs.add(pairKey);
+      const g = roadGeom(road);
+      if (!g) continue;
 
       ctx.save();
-      ctx.globalAlpha = state.hoveredRuleActive && !isLit ? 0.24 : 1;
-
-      // Outer boundary edge
+      // Outer corridor shoulder uniting both directions
       ctx.beginPath();
-      ctx.moveTo(p0.x, p0.y);
-      ctx.lineTo(p1.x, p1.y);
-      ctx.lineWidth = roadWidth + 2.5;
-      ctx.strokeStyle = state.hoveredRuleActive && isLit ? COLORS.accent : COLORS.roadEdge;
+      ctx.moveTo(g.p0.x, g.p0.y);
+      ctx.lineTo(g.p1.x, g.p1.y);
+      ctx.lineWidth = halfCorridor * 2 + 2;
+      ctx.strokeStyle = COLORS.roadEdge;
       ctx.lineCap = "butt";
       ctx.stroke();
 
-      // Road asphalt surface (clearly separated from #13161A stage)
+      // Median strip fill
       ctx.beginPath();
-      ctx.moveTo(p0.x, p0.y);
-      ctx.lineTo(p1.x, p1.y);
-      ctx.lineWidth = roadWidth;
-      ctx.strokeStyle = COLORS.road;
+      ctx.moveTo(g.p0.x, g.p0.y);
+      ctx.lineTo(g.p1.x, g.p1.y);
+      ctx.lineWidth = halfCorridor * 2;
+      ctx.strokeStyle = "#161B22";
       ctx.stroke();
 
-      // Soft wash on hovered target lane
-      if (state.hoveredRuleActive) {
+      // Subtle double amber-muted centerline divider
+      ctx.setLineDash([6, 6]);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = COLORS.median;
+      ctx.beginPath();
+      ctx.moveTo(g.p0.x, g.p0.y);
+      ctx.lineTo(g.p1.x, g.p1.y);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 2. Draw each directed carriageway, lane divider, chevron, crosswalk, and stop bar
+    for (const road of roads) {
+      const g = roadGeom(road);
+      if (!g) continue;
+      const startInter = interById.get(road.start_intersection);
+      const endInter = interById.get(road.end_intersection);
+      const isLit = roadHighlighted(road);
+      const laneCount = Math.max(1, road.lanes.length);
+      const laneW = carriageW / laneCount;
+
+      if (recordHits) {
+        state.hitTargets.push({
+          type: "road",
+          id: road.id,
+          x1: g.s0.x,
+          y1: g.s0.y,
+          x2: g.s1.x,
+          y2: g.s1.y,
+          halfW: carriageW * 0.5 + 4,
+          vehicles,
+          road,
+        });
+      }
+
+      ctx.save();
+      ctx.globalAlpha = !isFixed && state.hoveredRuleActive && !isLit ? 0.22 : 1;
+
+      if (!g.bidir) {
+        ctx.beginPath();
+        ctx.moveTo(g.s0.x, g.s0.y);
+        ctx.lineTo(g.s1.x, g.s1.y);
+        ctx.lineWidth = carriageW + 2.5;
+        ctx.strokeStyle = !isFixed && state.hoveredRuleActive && isLit ? COLORS.accent : COLORS.roadEdge;
+        ctx.stroke();
+      }
+
+      // Asphalt carriageway
+      ctx.beginPath();
+      ctx.moveTo(g.s0.x, g.s0.y);
+      ctx.lineTo(g.s1.x, g.s1.y);
+      ctx.lineWidth = carriageW;
+      ctx.strokeStyle = !isFixed && state.hoveredRuleActive && isLit ? "#222E2C" : COLORS.road;
+      ctx.stroke();
+
+      // Highlight specific hovered target lane
+      if (!isFixed && state.hoveredRuleActive) {
         road.lanes.forEach((lane, idx) => {
           if (!state.hoveredRuleTargets.has(lane.id)) return;
-          const offset = -roadWidth / 2 + laneW * (idx + 0.5);
+          const off = carriageW * 0.5 - laneW * (idx + 0.5);
           ctx.beginPath();
-          ctx.moveTo(p0.x + nx * offset, p0.y + ny * offset);
-          ctx.lineTo(p1.x + nx * offset, p1.y + ny * offset);
-          ctx.lineWidth = laneW - 2;
-          ctx.strokeStyle = "rgba(46, 189, 133, 0.22)";
+          ctx.moveTo(g.s0.x + g.rx * off, g.s0.y + g.ry * off);
+          ctx.lineTo(g.s1.x + g.rx * off, g.s1.y + g.ry * off);
+          ctx.lineWidth = Math.max(2, laneW - 1.5);
+          ctx.strokeStyle = "rgba(46, 189, 133, 0.24)";
           ctx.stroke();
         });
       }
 
-      // Crisp dashed lane divider
+      // Dashed lane separator inside carriageway
       if (laneCount > 1) {
         ctx.save();
-        ctx.setLineDash([7, 7]);
+        ctx.setLineDash([5, 6]);
         ctx.lineWidth = 1;
         ctx.strokeStyle = COLORS.laneDash;
         for (let i = 1; i < laneCount; i++) {
-          const off = -roadWidth / 2 + laneW * i;
+          const off = -carriageW * 0.5 + laneW * i;
           ctx.beginPath();
-          ctx.moveTo(p0.x + nx * off, p0.y + ny * off);
-          ctx.lineTo(p1.x + nx * off, p1.y + ny * off);
+          ctx.moveTo(g.s0.x + g.rx * off, g.s0.y + g.ry * off);
+          ctx.lineTo(g.s1.x + g.rx * off, g.s1.y + g.ry * off);
           ctx.stroke();
         }
         ctx.restore();
       }
 
-      // Golden-ratio surveyor ticks (0.382 / 0.618 along each road axis)
-      ctx.strokeStyle = "rgba(138, 147, 162, 0.26)";
-      ctx.lineWidth = 1;
-      for (const ratio of [0.382, 0.618]) {
-        const tx = p0.x + dx * ratio;
-        const ty = p0.y + dy * ratio;
-        const half = roadWidth * 0.5 + 4;
+      // Subtle directional chevrons strictly inside carriageway
+      const startClear = startInter && !startInter.virtual ? boxHalf + 18 : 12;
+      const endClear = endInter && !endInter.virtual ? stopClear + 8 : 12;
+      if (g.len - startClear - endClear > 28) {
+        ctx.strokeStyle = "rgba(138, 147, 162, 0.30)";
+        ctx.lineWidth = 1.15;
+        const chevPos = startClear + (g.len - startClear - endClear) * 0.45;
+        const cxm = g.s0.x + g.ux * chevPos;
+        const cym = g.s0.y + g.uy * chevPos;
         ctx.beginPath();
-        ctx.moveTo(tx + nx * half, ty + ny * half);
-        ctx.lineTo(tx + nx * (half + 5), ty + ny * (half + 5));
+        ctx.moveTo(cxm - g.ux * 3.5 + g.rx * 3.5, cym - g.uy * 3.5 + g.ry * 3.5);
+        ctx.lineTo(cxm + g.ux * 3.5, cym + g.uy * 3.5);
+        ctx.lineTo(cxm - g.ux * 3.5 - g.rx * 3.5, cym - g.uy * 3.5 - g.ry * 3.5);
         ctx.stroke();
       }
 
-      // Directional flow chevrons strictly inside roadbed
-      const midX = (p0.x + p1.x) * 0.5;
-      const midY = (p0.y + p1.y) * 0.5;
-      ctx.strokeStyle = "rgba(138, 147, 162, 0.34)";
-      ctx.lineWidth = 1.3;
-      for (const frac of [0.28, 0.72]) {
-        const cxm = p0.x + dx * frac;
-        const cym = p0.y + dy * frac;
-        ctx.beginPath();
-        ctx.moveTo(cxm - ux * 4 + nx * 4, cym - uy * 4 + ny * 4);
-        ctx.lineTo(cxm + ux * 4, cym + uy * 4);
-        ctx.lineTo(cxm - ux * 4 - nx * 4, cym - uy * 4 - ny * 4);
-        ctx.stroke();
-      }
+      // Crosswalk zebra stripes & colored signal stop bar at signalized end intersection
+      if (endInter && !endInter.virtual) {
+        if (g.bidir) {
+          const cwBars = Math.max(3, Math.round(carriageW / 5.5));
+          ctx.fillStyle = COLORS.crosswalk;
+          for (let b = 0; b < cwBars; b++) {
+            const frac = (b + 0.5) / cwBars;
+            const lat = -carriageW * 0.46 + frac * carriageW * 0.92;
+            const bx = g.s1.x - g.ux * ((crosswalkNear + crosswalkFar) * 0.5) + g.rx * lat;
+            const by = g.s1.y - g.uy * ((crosswalkNear + crosswalkFar) * 0.5) + g.ry * lat;
+            ctx.save();
+            ctx.translate(bx, by);
+            ctx.rotate(Math.atan2(g.uy, g.ux));
+            ctx.fillRect(-(crosswalkFar - crosswalkNear) * 0.42, -1.2, (crosswalkFar - crosswalkNear) * 0.84, 2.4);
+            ctx.restore();
+          }
+        }
 
-      // Strict outward cardinal vector pointing away from the 2x2 center (0.5, 0.5)
-      const cxWorld = (nodes.int_1.x + nodes.int_4.x) * 0.5;
-      const cyWorld = (nodes.int_1.y + nodes.int_4.y) * 0.5;
-      const outSign = (midX - cxWorld) * nx + (midY - cyWorld) * ny >= 0 ? 1 : -1;
-      const ox = nx * outSign;
-      const oy = ny * outSign;
-
-      // Road & lane annotation strictly OUTSIDE the roadbed (zero overlap!)
-      const isVertical = Math.abs(dy) > Math.abs(dx);
-      const labelDist = roadWidth * 0.5 + (isVertical ? 18 : 22);
-      const lx = midX + ox * labelDist;
-      const ly = midY + oy * labelDist;
-
-      ctx.textBaseline = "middle";
-      if (isVertical) {
-        ctx.textAlign = ox >= 0 ? "left" : "right";
-      } else {
-        ctx.textAlign = "center";
-      }
-      ctx.font = `600 10.5px "JetBrains Mono", monospace`;
-      ctx.fillStyle = state.hoveredRuleActive && isLit ? COLORS.accent : COLORS.ink;
-      ctx.fillText(road.id, lx, ly - 6);
-      ctx.font = `400 10px "JetBrains Mono", monospace`;
-      ctx.fillStyle = COLORS.muted;
-      ctx.fillText(road.lanes.map((l) => l.id).join(" · "), lx, ly + 7);
-
-      // Live per-road telemetry readout tucked cleanly on the INNER void perimeter
-      const st = roadStats.get(road.id);
-      const innerSpan = Math.min(
-        Math.abs(nodes.int_2.x - nodes.int_1.x),
-        Math.abs(nodes.int_3.y - nodes.int_1.y)
-      );
-      if (st && innerSpan >= 280) {
-        const innerDist = roadWidth * 0.5 + 18;
-        const ix = midX - ox * innerDist;
-        const iy = midY - oy * innerDist;
-        ctx.font = `500 9.5px "JetBrains Mono", monospace`;
-        ctx.textAlign = isVertical ? (ox >= 0 ? "right" : "left") : "center";
-        ctx.fillStyle = st.waiting > 0 ? COLORS.amber : COLORS.muted;
-        ctx.fillText(
-          `w:${st.waiting}  v:${st.avgSpeed.toFixed(1)}  d:${st.density.toFixed(2)}`,
-          ix,
-          iy
-        );
-      }
-
-      // Stop line bar clipped safely before intersection halo (nodeRadius + 6)
-      const stopX = p1.x - ux * (nodeRadius + 6);
-      const stopY = p1.y - uy * (nodeRadius + 6);
-      const endInt = snap.network.intersections.find((i) => i.id === road.end_intersection);
-      const hasOpenLink = endInt
-        ? endInt.open_links.some((lnk) => lnk.start_road === road.id)
-        : false;
-      const phaseColor = !endInt
-        ? COLORS.dim
-        : endInt.emergency_active && hasOpenLink
+        const hasOpenLink = endInter.open_links.some((lnk) => lnk.start_road === road.id);
+        const phaseColor = endInter.emergency_active && hasOpenLink
           ? COLORS.crimson
-          : endInt.phase_name.includes("YELLOW") && hasOpenLink
+          : endInter.phase_name.includes("YELLOW") && hasOpenLink
             ? COLORS.amber
             : hasOpenLink
               ? COLORS.accent
               : "#465060";
 
-      ctx.beginPath();
-      ctx.moveTo(stopX - nx * (roadWidth * 0.44), stopY - ny * (roadWidth * 0.44));
-      ctx.lineTo(stopX + nx * (roadWidth * 0.44), stopY + ny * (roadWidth * 0.44));
-      ctx.lineWidth = hasOpenLink ? 3 : 2;
-      ctx.strokeStyle = phaseColor;
-      ctx.stroke();
+        const sx = g.s1.x - g.ux * stopClear;
+        const sy = g.s1.y - g.uy * stopClear;
+        ctx.beginPath();
+        ctx.moveTo(sx - g.rx * (carriageW * 0.47), sy - g.ry * (carriageW * 0.47));
+        ctx.lineTo(sx + g.rx * (carriageW * 0.47), sy + g.ry * (carriageW * 0.47));
+        ctx.lineWidth = hasOpenLink ? 2.8 : 2;
+        ctx.strokeStyle = phaseColor;
+        ctx.stroke();
+      }
 
       ctx.restore();
     }
 
-    // 2. Understated Operational Center Readout inside the 2x2 void
-    const centerX = (nodes.int_1.x + nodes.int_4.x) * 0.5;
-    const centerY = (nodes.int_1.y + nodes.int_4.y) * 0.5;
-    const totalWait = snap.vehicles.filter((v) => v.waiting).length;
-    ctx.save();
-    ctx.globalAlpha = state.hoveredRuleActive ? 0.3 : 1;
-    ctx.strokeStyle = "rgba(138, 147, 162, 0.14)";
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.arc(centerX, centerY, 44, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.font = `600 9px "Outfit", sans-serif`;
-    ctx.fillStyle = COLORS.dim;
-    ctx.fillText("NETWORK LOAD", centerX, centerY - 12);
-    ctx.font = `500 18px "JetBrains Mono", monospace`;
-    ctx.fillStyle = COLORS.ink;
-    ctx.fillText(String(snap.vehicles.length), centerX, centerY + 4);
-    ctx.font = `500 9.5px "JetBrains Mono", monospace`;
-    ctx.fillStyle = totalWait > 0 ? COLORS.amber : COLORS.muted;
-    ctx.fillText(`${totalWait} WAITING`, centerX, centerY + 21);
-    ctx.restore();
-
-    // 3. Draw Smoothly Interpolated Vehicles (demoted substrate so signals own focus)
+    // 3. Draw interpolated vehicles on exact right-hand shifted lane centerlines
     const lerpAlpha = REDUCED_MOTION
       ? 1
       : Math.max(0, Math.min(1, (now - state.lastUpdateAt) / state.stepDurationMs));
-    const roadById = new Map(snap.network.roads.map((r) => [r.id, r]));
 
-    for (const veh of snap.vehicles) {
+    for (const veh of vehicles) {
       const road = roadById.get(veh.road_id);
       if (!road) continue;
-      const p0 = nodes[road.start_intersection];
-      const p1 = nodes[road.end_intersection];
-      if (!p0 || !p1) continue;
+      const g = roadGeom(road);
+      if (!g) continue;
+      const startInter = interById.get(road.start_intersection);
+      const endInter = interById.get(road.end_intersection);
 
       let posMeters = veh.position;
-      const prev = state.prevVehicles.get(veh.id);
+      const prev = prevVehMap.get(veh.id);
       if (prev && prev.road_id === veh.road_id && prev.lane_index === veh.lane_index) {
         posMeters = prev.position + (veh.position - prev.position) * lerpAlpha;
       }
 
-      const dx = p1.x - p0.x;
-      const dy = p1.y - p0.y;
-      const fullLen = Math.hypot(dx, dy) || 1;
-      const ux = dx / fullLen;
-      const uy = dy / fullLen;
-      const nx = -uy;
-      const ny = ux;
-
-      // Clip cars cleanly away from intersection node halos
-      const usableStart = nodeRadius + 11;
-      const usableEnd = fullLen - nodeRadius - 14;
-      const usableSpan = Math.max(20, usableEnd - usableStart);
+      const usableStart = startInter && !startInter.virtual ? boxHalf + 18 : 6;
+      const usableEnd = endInter && !endInter.virtual ? g.len - stopClear - 4 : g.len - 6;
+      const usableSpan = Math.max(12, usableEnd - usableStart);
       const frac = Math.max(0, Math.min(1, posMeters / (veh.lane_length || 300)));
 
       const laneCount = Math.max(1, road.lanes.length);
-      const laneW = roadWidth / laneCount;
-      const laneOffset = -roadWidth / 2 + laneW * (veh.lane_index + 0.5);
+      const laneW = carriageW / laneCount;
+      // lane_index 0 = outer lane (right), lane_index 1 = inner lane (closer to median)
+      const laneOff = g.bidir
+        ? carriageW * 0.5 - laneW * (veh.lane_index + 0.5)
+        : -carriageW * 0.5 + laneW * (veh.lane_index + 0.5);
 
-      const vx = p0.x + ux * (usableStart + frac * usableSpan) + nx * laneOffset;
-      const vy = p0.y + uy * (usableStart + frac * usableSpan) + ny * laneOffset;
-      const angle = Math.atan2(dy, dx);
+      const vx = g.s0.x + g.ux * (usableStart + frac * usableSpan) + g.rx * laneOff;
+      const vy = g.s0.y + g.uy * (usableStart + frac * usableSpan) + g.ry * laneOff;
 
       ctx.save();
       ctx.translate(vx, vy);
-      ctx.rotate(angle);
+      ctx.rotate(Math.atan2(g.uy, g.ux));
 
-      const carL = Math.max(9, Math.min(14, (veh.length / 300) * usableSpan * 1.35 + 6));
-      const carW = Math.min(laneW * 0.52, 7);
+      const carL = Math.max(6, Math.min(11, (veh.length / 300) * usableSpan * 1.4 + 4.2));
+      const carW = Math.max(3, Math.min(laneW * 0.58, isSplit ? 4.5 : 5.8));
 
       if (veh.emergency) {
-        const ring = REDUCED_MOTION ? 0.5 : (Math.sin(now / 150) + 1) * 0.5;
+        const ring = REDUCED_MOTION ? 0.5 : (Math.sin(now / 145) + 1) * 0.5;
         ctx.beginPath();
-        ctx.arc(0, 0, carL * 0.72 + ring * 5, 0, Math.PI * 2);
+        ctx.arc(0, 0, carL * 0.72 + ring * 4.5, 0, Math.PI * 2);
         ctx.strokeStyle = COLORS.crimson;
-        ctx.globalAlpha = 0.65 - ring * 0.35;
-        ctx.lineWidth = 1.4;
+        ctx.globalAlpha = 0.72 - ring * 0.35;
+        ctx.lineWidth = 1.3;
         ctx.stroke();
         ctx.globalAlpha = 1;
       }
@@ -976,40 +1009,82 @@
           ? COLORS.amber
           : COLORS.vehicleMoving;
       ctx.beginPath();
-      ctx.roundRect(-carL * 0.5, -carW * 0.5, carL, carW, 2);
+      ctx.roundRect(-carL * 0.5, -carW * 0.5, carL, carW, 1.5);
       ctx.fill();
-
       ctx.restore();
     }
 
-    // 4. Kinetic phase-change impulse rings (Design Spell)
-    state.impulses = state.impulses.filter((imp) => now - imp.bornAt < 900);
-    if (!REDUCED_MOTION) {
+    // 4. Kinetic phase-change impulse rings (policy views only)
+    if (!isFixed && !REDUCED_MOTION) {
+      state.impulses = state.impulses.filter((imp) => now - imp.bornAt < 900);
       for (const imp of state.impulses) {
-        const pt = nodes[imp.iid];
+        const pt = nodePos.get(imp.iid);
         if (!pt) continue;
         const t = (now - imp.bornAt) / 900;
         const ease = 1 - Math.pow(1 - t, 3);
-        const r = nodeRadius + ease * (nodeRadius * PHI * 1.35);
+        const r = boxHalf + ease * (boxHalf * PHI * 1.25);
         ctx.save();
         ctx.beginPath();
         ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
         ctx.strokeStyle = imp.color;
         ctx.globalAlpha = (1 - t) * 0.52;
-        ctx.lineWidth = 1.6 * (1 - t * 0.5);
+        ctx.lineWidth = 1.5 * (1 - t * 0.45);
         ctx.stroke();
         ctx.restore();
       }
     }
 
-    // 5. Draw Intersection Nodes LAST with crisp #0F1114 halo so nothing ever collides
-    for (const inter of snap.network.intersections) {
-      const pt = nodes[inter.id];
+    // 5. Draw signalized intersection boxes & virtual boundary endcaps
+    for (const inter of intersections) {
+      const pt = nodePos.get(inter.id);
       if (!pt) continue;
 
+      if (inter.virtual) {
+        // Minimal cardinal terminal tag (no traffic light box)
+        const connected = roads.find(
+          (r) => r.start_intersection === inter.id || r.end_intersection === inter.id
+        );
+        let ox = 0;
+        let oy = 0;
+        if (connected) {
+          const otherId =
+            connected.start_intersection === inter.id
+              ? connected.end_intersection
+              : connected.start_intersection;
+          const otherPt = nodePos.get(otherId);
+          if (otherPt) {
+            const dx = pt.x - otherPt.x;
+            const dy = pt.y - otherPt.y;
+            const dlen = Math.hypot(dx, dy) || 1;
+            ox = dx / dlen;
+            oy = dy / dlen;
+          }
+        }
+        const tag = inter.id.replace(/^v_/, "").toUpperCase();
+        ctx.save();
+        ctx.font = `500 ${isSplit ? 8.5 : 9.5}px "JetBrains Mono", monospace`;
+        ctx.fillStyle = COLORS.dim;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(tag, pt.x + ox * (isSplit ? 12 : 16), pt.y + oy * (isSplit ? 12 : 16));
+        ctx.restore();
+        continue;
+      }
+
+      if (recordHits) {
+        state.hitTargets.push({
+          type: "intersection",
+          id: inter.id,
+          x: pt.x,
+          y: pt.y,
+          r: boxHalf + 8,
+          inter,
+        });
+      }
+
       const isLit = nodeHighlighted(inter.id);
-      const isSelected = state.selectedIntersection === inter.id;
-      const isHoveredTarget = state.hoveredRuleActive && state.hoveredRuleTargets.has(inter.id);
+      const isSelected = !isFixed && state.selectedIntersection === inter.id;
+      const isHoveredTarget = !isFixed && state.hoveredRuleActive && state.hoveredRuleTargets.has(inter.id);
       const isEmg = inter.emergency_active;
       const isYellow = inter.phase_name.includes("YELLOW");
       const signalColor = isEmg ? COLORS.crimson : isYellow ? COLORS.amber : COLORS.accent;
@@ -1017,105 +1092,86 @@
       ctx.save();
       ctx.globalAlpha = isFiltering && !isLit && !isSelected ? 0.36 : 1;
 
-      // Clean outer halo disc blocking roadbed/stop-line bleed
+      // Junction box (clean rounded square matching 4-way CityFlow style)
+      const rCorner = Math.max(4, Math.min(8, boxHalf * 0.24));
       ctx.beginPath();
-      ctx.arc(pt.x, pt.y, nodeRadius + 3, 0, Math.PI * 2);
-      ctx.fillStyle = COLORS.void;
+      ctx.roundRect(pt.x - boxHalf, pt.y - boxHalf, boxHalf * 2, boxHalf * 2, rCorner);
+      ctx.fillStyle = COLORS.junctionFill;
       ctx.fill();
-
-      // Node body
-      ctx.beginPath();
-      ctx.arc(pt.x, pt.y, nodeRadius, 0, Math.PI * 2);
-      ctx.fillStyle = COLORS.nodeFill;
-      ctx.fill();
-      ctx.lineWidth = isSelected || isHoveredTarget ? 2 : 1.3;
+      ctx.lineWidth = isSelected || isHoveredTarget ? 1.8 : 1.2;
       ctx.strokeStyle = isEmg
         ? COLORS.crimson
         : isSelected || isHoveredTarget
           ? COLORS.accent
-          : COLORS.nodeStroke;
+          : COLORS.junctionStroke;
       ctx.stroke();
 
-      // Open signal vector curve (true incoming/outgoing road direction, masked behind text disc)
+      // Active movement vectors (straight lines & smooth quadratic turns on true shifted lanes)
       for (const lnk of inter.open_links) {
-        const startRoad = roadById.get(lnk.start_road);
-        const endRoad = roadById.get(lnk.end_road);
-        if (!startRoad || !endRoad) continue;
-        const s0 = nodes[startRoad.start_intersection];
-        const s1 = nodes[startRoad.end_intersection];
-        const e0 = nodes[endRoad.start_intersection];
-        const e1 = nodes[endRoad.end_intersection];
-        if (!s0 || !s1 || !e0 || !e1) continue;
-
-        const inLen = Math.hypot(s1.x - s0.x, s1.y - s0.y) || 1;
-        const outLen = Math.hypot(e1.x - e0.x, e1.y - e0.y) || 1;
-        const v1x = (s0.x - s1.x) / inLen;
-        const v1y = (s0.y - s1.y) / inLen;
-        const v2x = (e1.x - e0.x) / outLen;
-        const v2y = (e1.y - e0.y) / outLen;
+        const sr = roadById.get(lnk.start_road);
+        const er = roadById.get(lnk.end_road);
+        if (!sr || !er) continue;
+        const sg = roadGeom(sr);
+        const eg = roadGeom(er);
+        if (!sg || !eg) continue;
+        const entryX = sg.s1.x - sg.ux * (boxHalf + 1);
+        const entryY = sg.s1.y - sg.uy * (boxHalf + 1);
+        const exitX = eg.s0.x + eg.ux * (boxHalf + 1);
+        const exitY = eg.s0.y + eg.uy * (boxHalf + 1);
 
         ctx.beginPath();
-        ctx.moveTo(pt.x + v1x * (nodeRadius - 5), pt.y + v1y * (nodeRadius - 5));
-        ctx.quadraticCurveTo(pt.x, pt.y, pt.x + v2x * (nodeRadius - 5), pt.y + v2y * (nodeRadius - 5));
+        ctx.moveTo(entryX, entryY);
+        ctx.quadraticCurveTo(pt.x, pt.y, exitX, exitY);
         ctx.strokeStyle = signalColor;
-        ctx.globalAlpha = 0.65;
-        ctx.lineWidth = 2.2;
+        ctx.globalAlpha = isEmg ? 0.72 : 0.42;
+        ctx.lineWidth = isSplit ? 1.4 : 1.8;
         ctx.stroke();
       }
       ctx.globalAlpha = isFiltering && !isLit && !isSelected ? 0.36 : 1;
 
-      // Active-phase progress arc with crisp focal emphasis
-      if (inter.phase_duration > 0 && !isEmg) {
-        const frac = Math.max(0, Math.min(1, inter.phase_time / inter.phase_duration));
-        ctx.save();
-        if (!isYellow) {
-          ctx.shadowBlur = 12;
-          ctx.shadowColor = "rgba(46, 189, 133, 0.35)";
-        }
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, nodeRadius - 2.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
-        ctx.lineWidth = 2.6;
-        ctx.strokeStyle = signalColor;
-        ctx.stroke();
-        ctx.restore();
-      }
-
       // Emergency breathing beacon ring
       if (isEmg && !REDUCED_MOTION) {
-        const pulse = (Math.sin(now / 180) + 1) * 0.5;
+        const pulse = (Math.sin(now / 170) + 1) * 0.5;
         ctx.beginPath();
-        ctx.arc(pt.x, pt.y, nodeRadius + 6 + pulse * 8, 0, Math.PI * 2);
+        ctx.arc(pt.x, pt.y, boxHalf + 5 + pulse * 8, 0, Math.PI * 2);
         ctx.strokeStyle = COLORS.crimson;
-        ctx.globalAlpha = 0.55 - pulse * 0.35;
+        ctx.globalAlpha = 0.58 - pulse * 0.35;
         ctx.lineWidth = 1.6;
         ctx.stroke();
         ctx.globalAlpha = 1;
       }
 
-      // Inner badge disc keeps intersection ID crystal-clear over signal vectors
+      // Compact inner disc masking intersecting movement vectors behind ID
+      const badgeR = Math.max(12, Math.min(18, boxHalf * 0.56));
       ctx.beginPath();
-      ctx.arc(pt.x, pt.y, nodeRadius * 0.56, 0, Math.PI * 2);
-      ctx.fillStyle = "rgba(15, 17, 20, 0.9)";
+      ctx.arc(pt.x, pt.y, badgeR, 0, Math.PI * 2);
+      ctx.fillStyle = "rgba(15, 17, 20, 0.92)";
       ctx.fill();
 
-      // Intersection ID label
-      ctx.font = `600 10.5px "JetBrains Mono", monospace`;
+      // Phase progress ring tightly around center ID badge
+      if (inter.phase_duration > 0 && !isEmg) {
+        const frac = Math.max(0, Math.min(1, inter.phase_time / inter.phase_duration));
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, badgeR, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = signalColor;
+        ctx.stroke();
+      } else if (isEmg) {
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, badgeR, 0, Math.PI * 2);
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = COLORS.crimson;
+        ctx.stroke();
+      }
+
+      // Node ID
+      ctx.font = `600 ${isSplit ? 8.5 : 9.5}px "JetBrains Mono", monospace`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillStyle = COLORS.ink;
       ctx.fillText(inter.id, pt.x, pt.y);
 
-      // Centered phase micro-tag (suppress meaningless Y 0s noise)
-      const tagY = pt.y + (NODE_LAYOUT[inter.id].gy === 0 ? -nodeRadius - 15 : nodeRadius + 15);
-      ctx.font = `500 10px "JetBrains Mono", monospace`;
-      ctx.textAlign = "center";
-      ctx.fillStyle = isEmg
-        ? COLORS.crimson
-        : isYellow
-          ? COLORS.amber
-          : inter.phase_time >= 1
-            ? COLORS.accent
-            : COLORS.muted;
+      // Phase tag tucked cleanly in the NW empty diagonal quadrant (never hits N/S/E/W arms!)
       const shortPhase = inter.phase_name
         .replace("EMERGENCY_GREEN", "EMG")
         .replace("_GREEN", " · G")
@@ -1124,14 +1180,19 @@
       const labelText = isEmg || (isYellow && elapsedSec === 0)
         ? shortPhase
         : `${shortPhase} ${elapsedSec}s`;
-      ctx.fillText(labelText, pt.x, tagY);
 
-      // Golden-ratio selection / hover reticle brackets
+      ctx.font = `500 ${isSplit ? 8.5 : 9.5}px "JetBrains Mono", monospace`;
+      ctx.textAlign = "right";
+      ctx.textBaseline = "bottom";
+      ctx.fillStyle = isEmg ? COLORS.crimson : isYellow ? COLORS.amber : COLORS.accent;
+      ctx.fillText(labelText, pt.x - boxHalf - 5, pt.y - boxHalf - 5);
+
+      // Golden-ratio selection reticle brackets
       if (isSelected || isHoveredTarget) {
-        const br = nodeRadius + 10;
+        const br = boxHalf + 8;
         const arm = br / PHI / PHI;
         ctx.strokeStyle = COLORS.accent;
-        ctx.lineWidth = 1.6;
+        ctx.lineWidth = 1.5;
         for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
           ctx.beginPath();
           ctx.moveTo(pt.x + sx * br, pt.y + sy * (br - arm));
@@ -1143,6 +1204,93 @@
 
       ctx.restore();
     }
+
+    // 6. Subtle viewport header badge in FIXED or SPLIT modes
+    if (label) {
+      const waitCnt = vehicles.filter((v) => v.waiting).length;
+      ctx.save();
+      ctx.font = `600 9.5px "JetBrains Mono", monospace`;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillStyle = isFixed ? COLORS.muted : COLORS.accent;
+      ctx.fillText(`${label}  ·  ${vehicles.length} ACT · ${waitCnt} WAIT`, rect.x + 16, rect.y + (isSplit ? 10 : 48));
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  function drawRoadNetwork(now) {
+    const w = state.canvasW;
+    const h = state.canvasH;
+    if (w < 2 || h < 2) return;
+
+    ctx.clearRect(0, 0, w, h);
+
+    const targetIso = state.iso ? 1 : 0;
+    if (REDUCED_MOTION) {
+      state.isoBlend = targetIso;
+    } else {
+      state.isoBlend += (targetIso - state.isoBlend) * 0.14;
+      if (Math.abs(targetIso - state.isoBlend) < 0.002) state.isoBlend = targetIso;
+    }
+
+    const snap = state.snapshot;
+    if (!snap) return;
+
+    state.hitTargets = [];
+
+    const fixedInter = (snap.fixed_view && snap.fixed_view.intersections) || snap.network.intersections;
+    const fixedVehs = (snap.fixed_view && snap.fixed_view.vehicles) || [];
+
+    if (state.viewMode === "split") {
+      const topH = Math.floor(h * 0.5);
+      const botH = h - topH;
+      drawSceneIntoRect(
+        { x: 0, y: 0, w, h: topH },
+        snap.network.intersections,
+        snap.vehicles,
+        state.prevVehicles,
+        now,
+        { isSplit: true, label: "POLICY · DSL", isFixed: false, recordHits: true }
+      );
+      // Hairline divider separating policy vs fixed-time worlds
+      ctx.save();
+      ctx.strokeStyle = COLORS.divider;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, topH + 0.5);
+      ctx.lineTo(w, topH + 0.5);
+      ctx.stroke();
+      ctx.restore();
+
+      drawSceneIntoRect(
+        { x: 0, y: topH, w, h: botH },
+        fixedInter,
+        fixedVehs,
+        state.prevFixedVehicles,
+        now,
+        { isSplit: true, label: "FIXED-TIME · 30/30s", isFixed: true, recordHits: false }
+      );
+    } else if (state.viewMode === "fixed") {
+      drawSceneIntoRect(
+        { x: 0, y: 0, w, h },
+        fixedInter,
+        fixedVehs,
+        state.prevFixedVehicles,
+        now,
+        { isSplit: false, label: "FIXED-TIME · 30/30s", isFixed: true, recordHits: true }
+      );
+    } else {
+      drawSceneIntoRect(
+        { x: 0, y: 0, w, h },
+        snap.network.intersections,
+        snap.vehicles,
+        state.prevVehicles,
+        now,
+        { isSplit: false, label: "", isFixed: false, recordHits: true }
+      );
+    }
   }
 
   function animationLoop(now) {
@@ -1151,7 +1299,7 @@
   }
 
   /* ------------------------------------------------------------------------
-     Canvas Click Hit-Testing (Intersection Focus)
+     Canvas Click & Hover Tooltip
      ------------------------------------------------------------------------ */
 
   dom.canvas.addEventListener("click", (event) => {
@@ -1160,17 +1308,57 @@
     const y = event.clientY - rect.top;
 
     let hit = null;
-    for (const [iid, pt] of state.nodeScreenPositions.entries()) {
-      if (Math.hypot(x - pt.x, y - pt.y) <= 38) {
-        hit = iid;
+    for (const item of state.hitTargets) {
+      if (item.type === "intersection" && Math.hypot(x - item.x, y - item.y) <= item.r) {
+        hit = item.id;
         break;
       }
     }
     setSelectedIntersection(hit === state.selectedIntersection ? null : hit);
   });
 
+  dom.canvas.addEventListener("mousemove", (event) => {
+    const rect = dom.canvas.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    const y = event.clientY - rect.top;
+
+    // Priority: intersection first, then closest road segment
+    for (const item of state.hitTargets) {
+      if (item.type === "intersection" && Math.hypot(x - item.x, y - item.y) <= item.r) {
+        const i = item.inter;
+        const dur = i.phase_duration > 0 ? ` / ${Math.round(i.phase_duration)}s` : "";
+        dom.stageTooltip.textContent = `${i.id} · ${i.phase_name} ${Math.round(i.phase_time)}s${dur}`;
+        dom.stageTooltip.style.left = `${x}px`;
+        dom.stageTooltip.style.top = `${y}px`;
+        dom.stageTooltip.hidden = false;
+        return;
+      }
+    }
+    for (const item of state.hitTargets) {
+      if (item.type === "road" && pointToSegmentDist(x, y, item.x1, item.y1, item.x2, item.y2) <= item.halfW) {
+        const rVehs = item.vehicles.filter((v) => v.road_id === item.id);
+        const waiting = rVehs.filter((v) => v.waiting).length;
+        const avgSpd = rVehs.length
+          ? rVehs.reduce((s, v) => s + v.speed, 0) / rVehs.length
+          : 0;
+        const totLen = item.road.lanes.reduce((s, l) => s + (l.length || 300), 0) || 300;
+        const dens = rVehs.reduce((s, v) => s + (v.length || 4), 0) / totLen;
+        dom.stageTooltip.textContent = `${item.id} · ${rVehs.length} veh · ${waiting} wait · ${avgSpd.toFixed(1)} m/s · d=${dens.toFixed(2)}`;
+        dom.stageTooltip.style.left = `${x}px`;
+        dom.stageTooltip.style.top = `${y}px`;
+        dom.stageTooltip.hidden = false;
+        return;
+      }
+    }
+    dom.stageTooltip.hidden = true;
+  });
+
+  dom.canvas.addEventListener("mouseleave", () => {
+    dom.stageTooltip.hidden = true;
+  });
+
   /* ------------------------------------------------------------------------
-     Magnetic Micro-Physics on Primary CTA (Design Spell)
+     Magnetic Micro-Physics on Primary CTA
      ------------------------------------------------------------------------ */
 
   if (!REDUCED_MOTION) {
@@ -1193,7 +1381,7 @@
   dom.btnStep1.addEventListener("click", () => doStep(1));
   dom.btnStep10.addEventListener("click", () => doStep(10));
   if (dom.btnSpawnEmg) dom.btnSpawnEmg.addEventListener("click", () => doSpawnEmergency());
-  dom.btnReset.addEventListener("click", () => doReset(state.snapshot ? state.snapshot.preset : "rush"));
+  dom.btnReset.addEventListener("click", () => doReset(state.snapshot ? state.snapshot.preset : "arterial"));
   dom.btnClearFocus.addEventListener("click", () => setSelectedIntersection(null));
   dom.btnDismissError.addEventListener("click", clearError);
 
@@ -1206,6 +1394,12 @@
     const btn = event.target.closest(".preset-btn");
     if (!btn) return;
     doReset(btn.dataset.preset);
+  });
+
+  dom.viewSwitcher.addEventListener("click", (event) => {
+    const btn = event.target.closest(".view-btn");
+    if (!btn) return;
+    setViewMode(btn.dataset.view);
   });
 
   document.querySelectorAll(".chip-btn[data-speed]").forEach((btn) => {
@@ -1231,10 +1425,13 @@
     } else if (event.key.toLowerCase() === "e") {
       doSpawnEmergency();
     } else if (event.key.toLowerCase() === "r") {
-      doReset(state.snapshot ? state.snapshot.preset : "rush");
+      doReset(state.snapshot ? state.snapshot.preset : "arterial");
     } else if (event.key.toLowerCase() === "i") {
       state.iso = !state.iso;
       dom.btnIso.setAttribute("aria-pressed", String(state.iso));
+    } else if (event.key.toLowerCase() === "v") {
+      const order = ["policy", "fixed", "split"];
+      setViewMode(order[(order.indexOf(state.viewMode) + 1) % order.length]);
     }
   });
 

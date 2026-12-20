@@ -38,9 +38,9 @@
 
         <nav class="preset-switcher" id="preset-switcher" aria-label="Simulation scenario">
           <span class="preset-thumb" id="preset-thumb" aria-hidden="true"></span>
-          <button type="button" class="preset-btn active" data-preset="baseline">BASELINE</button>
-          <button type="button" class="preset-btn" data-preset="rush">RUSH GRID</button>
-          <button type="button" class="preset-btn" data-preset="emergency">EMERGENCY</button>
+          <button type="button" class="preset-btn active" data-preset="arterial">ARTERIAL</button>
+          <button type="button" class="preset-btn" data-preset="rush">RUSH LOOP</button>
+          <button type="button" class="preset-btn" data-preset="baseline">BASELINE</button>
         </nav>
 
         <div class="topbar-right">
@@ -104,16 +104,27 @@
           </div>
 
           <div class="stage-hud-top">
-            <div class="focus-chip" id="focus-chip" hidden>
-              <span class="focus-chip-dot" aria-hidden="true"></span>
-              <span class="mono" id="focus-chip-label">int_1</span>
-              <button type="button" class="focus-clear" id="btn-clear-focus" aria-label="Clear intersection filter">
-                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
-                  <path d="M2 2L8 8M8 2L2 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                </svg>
-              </button>
+            <div class="hud-left">
+              <div class="load-pill mono" id="stage-load-pill">LOAD 0 · 0 WAIT</div>
+              <div class="focus-chip" id="focus-chip" hidden>
+                <span class="focus-chip-dot" aria-hidden="true"></span>
+                <span class="mono" id="focus-chip-label">int_1</span>
+                <button type="button" class="focus-clear" id="btn-clear-focus" aria-label="Clear intersection filter">
+                  <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                    <path d="M2 2L8 8M8 2L2 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="view-switcher" id="view-switcher" role="group" aria-label="Network view mode" title="Switch view mode (V)">
+              <button type="button" class="view-btn active" data-view="policy">POLICY</button>
+              <button type="button" class="view-btn" data-view="fixed">FIXED</button>
+              <button type="button" class="view-btn" data-view="split">SPLIT</button>
             </div>
           </div>
+
+          <div class="stage-tooltip mono" id="stage-tooltip" hidden></div>
 
           <div class="stage-legend" aria-label="Signal legend">
             <span class="legend-item">
@@ -130,7 +141,7 @@
             </span>
           </div>
 
-          <div class="stage-hint mono" aria-hidden="true">2x2 GRID · 300M / ROAD</div>
+          <div class="stage-hint mono" id="stage-hint" aria-hidden="true">TWIN 4-WAY ARTERIAL · 300M / ARM</div>
         </section>
 
         <!-- Right Instrument Rail: 1.618fr DSL Rules : 1fr Telemetry Delta -->
