@@ -109,3 +109,51 @@ Using `assert not worker.is_alive()` inside the `finally` join loop both aborted
 ### Resolution
 - Marked workers `worker.daemon = True` before `start()` and moved `worker.start()` inside `try`.
 - Recorded any `primary_error` in `except BaseException`, joined **every** started worker in `finally`, logged stuck worker names, and only raised a shutdown `RuntimeError` when `primary_error is None`.
+
+---
+
+## Bug 5: Inverted `road_B` / `road_D` Endpoints and Contradictory `roadLinks` in `examples/roadnet.json`
+
+- **Origin:** Baseline sample network (`examples/roadnet.json`)
+- **Component:** `examples/roadnet.json` (plus downstream routing/preset alignment in `src/cityflow_lite/web_server.py`)
+- **Fix Commit:** `364a415` — `fix(roadnet,policy): restore clockwise 2x2 loop endpoints and tune r4`
+- **Guarding Test:** `tests/test_roadnet_json.py::test_sample_roadnet_forms_connected_loop_for_all_intersections`
+
+### Symptom & Reproduction
+Although the 2×2 sample network was intended to form a clockwise loop (`int_1 -> road_A -> int_2 -> road_C -> int_4 -> road_D -> int_3 -> road_B -> int_1`), `road_B` started at `int_1` (ending at `int_3`) and `road_D` started at `int_3` (ending at `int_4`). As a result, all traffic flowed down a dead-end DAG into `int_4`, `road_B` carried zero vehicles, `int_1` had zero incoming roads (making `RULE r6` on `road_B -> int_1` unreachable), and contradictory dummy `roadLinks` allowed impossible shortcuts such as `route(roadnet, "road_A", "road_B") == ("road_A", "road_B")`.
+
+### Localization via Runtime Assertion
+Running a connectivity assertion across the 4 intersections (`assert route(roadnet, start_road, end_road) == expected_clockwise_path`) immediately failed: `road_B` and `road_D` pointed into `int_3`/`int_4` with no exit back to `int_1`, and `int_1` listed dummy links referencing roads that did not terminate at `int_1`.
+
+### Root Cause
+Inconsistent `startIntersection`/`endIntersection` assignments on `road_B` and `road_D` combined with placeholder `roadLinks` copied across intersections in the initial sample JSON.
+
+### Resolution
+- Reversed `road_B` to `int_3 -> int_1` (`lane_N1`) and `road_D` to `int_4 -> int_3` (`lane_E2`).
+- Removed contradictory dummy `roadLinks` and updated `availableRoadLinks` on `int_1..int_4` so each intersection exposes its true clockwise `turn_right` link matching its signal phase (`int_1`: `NS_GREEN`, `int_2`: `EW_GREEN`, `int_3`: `EW_GREEN`, `int_4`: `NS_GREEN`).
+- Tuned `RULE r4` in `policies/rules.tl` to require `waiting(lane_E1) > 3` before setting `int_2` to `EW_GREEN`, preventing empty-road churn.
+- Updated `rush_flows` in `src/cityflow_lite/web_server.py` to valid clockwise routes.
+
+---
+
+## Bug 6: O(N²) Pending-Spawn Scan and Redundant `_check_rep()` Overhead in `Simulator` (Performance Defect)
+
+- **Origin:** Baseline `Simulator` (`src/cityflow_lite/simulator.py`)
+- **Component:** `src/cityflow_lite/simulator.py` (`_release_pending_spawns`, `telemetry`, `get_lane_waiting_vehicle_count`, `_check_rep`)
+- **Fix Commit:** `35e9c04` — `perf(sim): optimize pending spawns and checkRep; integrate recursive routing and complete contracts`
+- **Guarding Test:** `tests/test_simulator.py::test_saturated_pending_spawn_queue_stays_fast_and_preserves_invariants`
+
+### Symptom & Reproduction
+Running a 300-step policy simulation with runtime assertions enabled took **15.76 seconds** (`cProfile` trace). When entry lanes saturated, `_release_pending_spawns()` repeatedly constructed temporary `Vehicle` objects and rescanned occupied lanes for every single queued spawn targeting the same full `(lane_key, length)` pair. Simultaneously, `telemetry()` called `get_lane_waiting_vehicle_count()`, triggering redundant full-network `_check_rep()` sweeps, and `_check_rep()` re-validated immutable already-finished vehicles on every call (5.59s in `Vehicle._check_rep()` across 392,274 calls).
+
+### Localization via Profiling & Assertions
+Profiling 300 steps with `cProfile` isolated `Simulator._check_rep()` at `12.65s / 15.76s` (6,005 calls), `telemetry()` at `10.36s`, `Vehicle._check_rep()` at `5.59s`, `Lane._check_rep()` at `2.22s`, and `_release_pending_spawns()` at `2.06s`.
+
+### Root Cause
+Lack of per-pass lane-block memoization inside `_release_pending_spawns()`, an internal call from `telemetry()` to a public contract-checked getter, and redundant re-verification of frozen completed `Vehicle` instances inside `_check_rep()`.
+
+### Resolution
+- Added a per-pass `blocked_lane_lengths` set inside `_release_pending_spawns()` to skip redundant `Vehicle` allocations and `_can_insert()` scans for already-blocked `(lane_key, length)` pairs.
+- Extracted `_lane_waiting_counts_unchecked()` used by both `telemetry()` and `get_lane_waiting_vehicle_count()` to eliminate duplicate `_check_rep()` invocations.
+- Cached verified frozen completed vehicle IDs in `_verified_finished_ids` and read frozen attributes directly (`lane.capacity`, `lane.length`, `intersection.road_links`) inside `_check_rep()` while keeping every invariant check active.
+- Result: 300-step combined fixed + policy runtime with assertions ON dropped to **~1.61s** (~10× faster).
