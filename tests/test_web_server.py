@@ -114,14 +114,40 @@ def test_rush_and_emergency_presets_use_valid_connected_routes() -> None:
     try:
         snap_emg = emg.snapshot()
         assert snap_emg["preset"] == "emergency"
-        assert len(snap_emg["rules"]) == 11
-        emg_after = emg.step(25)
-        assert emg_after["step"] == 25
+        assert len(snap_emg["rules"]) == 10
+        assert {rule["id"] for rule in snap_emg["rules"]} == {f"r{i}" for i in range(1, 11)}
+        emg_after = emg.step(28)
+        assert emg_after["step"] == 28
         assert emg_after["metrics"]["policy"]["rules_fired"] > 0
-        # Emergency flow starts at t=1.0 on road_A -> road_C and approaches int_2.
-        assert any(v["emergency"] for v in emg_after["vehicles"])
+        # Emergency flow runs road_B -> road_A and triggers native RULE r6 at int_1.
+        r6 = next(rule for rule in emg_after["rules"] if rule["id"] == "r6")
+        assert r6["fire_count"] >= 1
+        assert r6["apply_count"] >= 1
+        assert r6["effective_count"] >= 1
     finally:
         emg.close()
+
+
+def test_effective_vs_noop_detection_for_repeated_set_cycle() -> None:
+    """Only state-changing set_cycle(int_1, 90) applications count as effective."""
+    session = SimulationSession(
+        preset="rush",
+        policy_text="RULE r10: IF time_of_day IN_RANGE(7, 9) THEN set_cycle(int_1, 90)\n",
+    )
+    try:
+        snap = session.step(4)
+        r10 = next(rule for rule in snap["rules"] if rule["id"] == "r10")
+        assert r10["fire_count"] == 4
+        assert r10["apply_count"] == 4
+        assert r10["effective_count"] == 1
+        assert snap["metrics"]["policy"]["actions_effective"] == 1
+        assert snap["metrics"]["policy"]["actions_applied"] == 4
+        r10_events = [ev for ev in snap["recent_events"] if ev["rule_id"] == "r10"]
+        assert len(r10_events) == 4
+        assert r10_events[0]["effective"] is False
+        assert r10_events[-1]["effective"] is True
+    finally:
+        session.close()
 
 
 def test_validate_dsl_and_invalid_reset_do_not_corrupt_running_session() -> None:
@@ -202,6 +228,19 @@ def test_http_endpoints_and_clean_shutdown_leave_no_leaked_threads() -> None:
             {"preset": "unknown_preset"},
         )
         assert status_bad_reset == 400
+
+        status_emg, emg_body = _post_json(f"{base_url}/api/spawn_emergency", {})
+        assert status_emg == 200
+        assert emg_body["emergency_spawned"]["spawned"] is True
+        assert emg_body["emergency_spawned"]["road_id"] == "road_B"
+        emg_id = emg_body["emergency_spawned"]["vehicle_id"]
+        assert any(v["id"] == emg_id and v["emergency"] for v in emg_body["vehicles"])
+
+        status_after_emg, after_emg = _post_json(f"{base_url}/api/step", {"count": 1})
+        assert status_after_emg == 200
+        r6 = next(rule for rule in after_emg["rules"] if rule["id"] == "r6")
+        assert r6["fire_count"] >= 1
+        assert r6["effective_count"] >= 1
     finally:
         server.shutdown()
         server.server_close()

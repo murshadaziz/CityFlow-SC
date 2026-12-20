@@ -51,6 +51,7 @@
     runLabel: document.getElementById("run-label"),
     btnStep1: document.getElementById("btn-step1"),
     btnStep10: document.getElementById("btn-step10"),
+    btnSpawnEmg: document.getElementById("btn-spawn-emg"),
     btnReset: document.getElementById("btn-reset"),
     btnIso: document.getElementById("btn-iso"),
     focusChip: document.getElementById("focus-chip"),
@@ -179,10 +180,10 @@
     state.prevVehicles = prevMap;
     state.lastUpdateAt = now;
 
-    // Emit kinetic phi-impulse rings on intersections with newly applied rules
+    // Emit kinetic phi-impulse rings ONLY on effective state changes.
     const nextAppliedKeys = new Set();
     for (const ev of nextSnap.recent_events) {
-      if (ev.applied && ev.step >= nextSnap.step - 1) {
+      if (ev.effective && ev.step >= nextSnap.step - 1) {
         const key = `${ev.step}:${ev.intersection_id}:${ev.rule_id}`;
         nextAppliedKeys.add(key);
         if (!state.lastAppliedKeys.has(key) && state.snapshot && nextSnap.step > 0) {
@@ -238,9 +239,15 @@
   }
 
   function renderRules(rules) {
-    // Float active/fired rules to top so active controls never hide against the seam.
+    // Float effective > noop > hold > previously fired > idle so active controls never hide.
     const sorted = [...rules].sort((a, b) => {
-      const rank = (r) => (r.applied_now ? 0 : r.fired_now ? 1 : r.fire_count > 0 ? 2 : 3);
+      const rank = (r) => {
+        if (r.effective_now) return 0;
+        if (r.applied_now) return 1;
+        if (r.fired_now) return 2;
+        if (r.fire_count > 0) return 3;
+        return 4;
+      };
       const ra = rank(a);
       const rb = rank(b);
       if (ra !== rb) return ra - rb;
@@ -279,8 +286,10 @@
 
         const statsEl = document.createElement("div");
         statsEl.className = "rule-stats";
+        const effCount = rule.effective_count ?? rule.apply_count;
         const ratioSpan = document.createElement("span");
-        ratioSpan.innerHTML = `<span class="stat-applied">${rule.apply_count}</span>/${rule.fire_count}`;
+        ratioSpan.innerHTML = `<span class="stat-applied">${effCount}</span>/${rule.fire_count}`;
+        ratioSpan.title = `Effective: ${effCount} | Applied: ${rule.apply_count} | Fired: ${rule.fire_count}`;
         const tagSpan = document.createElement("span");
         tagSpan.className = "rule-state-tag";
         statsEl.append(ratioSpan, tagSpan);
@@ -309,8 +318,12 @@
     rows.forEach((row) => {
       const rule = sorted.find((r) => r.id === row.dataset.ruleId);
       if (!rule) return;
-      row.classList.toggle("is-applied", Boolean(rule.applied_now));
-      row.classList.toggle("is-fired", Boolean(rule.fired_now && !rule.applied_now));
+      const isEff = Boolean(rule.effective_now);
+      const isNoop = Boolean(rule.applied_now && !isEff);
+      const isHold = Boolean(rule.fired_now && !rule.applied_now);
+      row.classList.toggle("is-applied", isEff);
+      row.classList.toggle("is-noop", isNoop);
+      row.classList.toggle("is-fired", isHold);
       row.classList.toggle("is-idle", rule.fire_count === 0 && !rule.fired_now && !rule.applied_now);
       row.classList.toggle(
         "is-dimmed",
@@ -320,11 +333,16 @@
       const statsEl = row.querySelector(".rule-stats");
       const ratioEl = statsEl.children[0];
       const tagEl = statsEl.children[1];
-      ratioEl.innerHTML = `<span class="stat-applied">${rule.apply_count}</span>/${rule.fire_count}`;
-      if (rule.applied_now) {
+      const effCount = rule.effective_count ?? rule.apply_count;
+      ratioEl.innerHTML = `<span class="stat-applied">${effCount}</span>/${rule.fire_count}`;
+      ratioEl.title = `Effective: ${effCount} | Applied: ${rule.apply_count} | Fired: ${rule.fire_count}`;
+      if (isEff) {
         tagEl.textContent = "APPLIED";
         tagEl.className = "rule-state-tag tag-applied";
-      } else if (rule.fired_now) {
+      } else if (isNoop) {
+        tagEl.textContent = "NOOP";
+        tagEl.className = "rule-state-tag tag-noop";
+      } else if (isHold) {
         tagEl.textContent = "HOLD";
         tagEl.className = "rule-state-tag tag-hold";
       } else {
@@ -367,7 +385,9 @@
       }
     }
 
-    dom.kpiRatio.innerHTML = `${p.actions_applied} <span class="metric-dim">/ ${p.rules_fired}</span>`;
+    const effectiveTotal = p.actions_effective ?? p.actions_applied;
+    dom.kpiRatio.innerHTML = `${effectiveTotal} <span class="metric-dim">/ ${p.rules_fired}</span>`;
+    dom.kpiRatio.title = `Effective: ${effectiveTotal} | Applied: ${p.actions_applied} | Fired: ${p.rules_fired}`;
     dom.kpiQueue.innerHTML = `${p.unfinished} <span class="metric-dim">/ ${p.completed}</span>`;
 
     renderSparkline(metrics.history || [], strokeColor);
@@ -418,7 +438,7 @@
     // Collapse consecutive identical events so repeated idempotent actions don't spam 3 lines.
     const collapsed = [];
     for (const ev of events) {
-      const sig = `${ev.intersection_id}|${ev.rule_id}|${ev.action_name}|${(ev.args || []).join(",")}|${ev.applied}`;
+      const sig = `${ev.intersection_id}|${ev.rule_id}|${ev.action_name}|${(ev.args || []).join(",")}|${ev.applied}|${Boolean(ev.effective)}`;
       const prev = collapsed[collapsed.length - 1];
       if (prev && prev.sig === sig) {
         prev.minStep = ev.step;
@@ -438,19 +458,19 @@
           : `#${String(maxStep).padStart(3, "0")}`;
       const row = document.createElement("div");
       row.className = "stream-row";
-      const badge = ev.applied
-        ? count > 1
-          ? `APPLIED ×${count}`
-          : "APPLIED"
-        : count > 1
-          ? `HOLD ×${count}`
-          : "HOLD";
+      const label = ev.effective ? "APPLIED" : ev.applied ? "NOOP" : "HOLD";
+      const badge = count > 1 ? `${label} x${count}` : label;
+      const badgeClass = ev.effective
+        ? "stream-badge-ok"
+        : ev.applied
+          ? "stream-badge-noop"
+          : "stream-badge-skip";
       row.innerHTML = `
         <span class="stream-step">${stepLabel}</span>
         <span>${ev.intersection_id}</span>
         <span class="stream-rule">${ev.rule_id}</span>
         <span class="stream-act">${escapeHtml(ev.action_name)}(${escapeHtml((ev.args || []).join(", "))})</span>
-        <span class="${ev.applied ? "stream-badge-ok" : "stream-badge-skip"}">${badge}</span>
+        <span class="${badgeClass}">${badge}</span>
       `;
       dom.eventStream.appendChild(row);
     }
@@ -470,6 +490,20 @@
   /* ------------------------------------------------------------------------
      Simulation Playback Controls
      ------------------------------------------------------------------------ */
+
+  async function doSpawnEmergency() {
+    if (state.inFlight) return;
+    state.inFlight = true;
+    try {
+      const snap = await apiPost("/api/spawn_emergency", {});
+      clearError();
+      ingestSnapshot(snap);
+    } catch (error) {
+      showError(error.message || "Emergency spawn failed");
+    } finally {
+      state.inFlight = false;
+    }
+  }
 
   async function doStep(count = 1) {
     if (state.inFlight) return;
@@ -1158,6 +1192,7 @@
   dom.btnRun.addEventListener("click", () => setRunning(!state.running));
   dom.btnStep1.addEventListener("click", () => doStep(1));
   dom.btnStep10.addEventListener("click", () => doStep(10));
+  if (dom.btnSpawnEmg) dom.btnSpawnEmg.addEventListener("click", () => doSpawnEmergency());
   dom.btnReset.addEventListener("click", () => doReset(state.snapshot ? state.snapshot.preset : "rush"));
   dom.btnClearFocus.addEventListener("click", () => setSelectedIntersection(null));
   dom.btnDismissError.addEventListener("click", clearError);
@@ -1193,6 +1228,8 @@
       setRunning(!state.running);
     } else if (event.key.toLowerCase() === "s") {
       doStep(1);
+    } else if (event.key.toLowerCase() === "e") {
+      doSpawnEmergency();
     } else if (event.key.toLowerCase() === "r") {
       doReset(state.snapshot ? state.snapshot.preset : "rush");
     } else if (event.key.toLowerCase() === "i") {

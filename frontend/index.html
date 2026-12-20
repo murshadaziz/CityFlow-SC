@@ -58,6 +58,7 @@
             <span>ISO</span>
           </button>
 
+          <button type="button" class="ctrl-btn emg-btn" id="btn-spawn-emg" title="Spawn emergency vehicle on road_B (E)">+ EMG</button>
           <button type="button" class="ctrl-btn" id="btn-step1" title="Advance 1 step (S)">+1</button>
           <button type="button" class="ctrl-btn" id="btn-step10" title="Advance 10 steps">+10</button>
 
@@ -155,7 +156,7 @@
               <span>ID</span>
               <span>NODE</span>
               <span>CONDITION / ACTION</span>
-              <span>A / F</span>
+              <span title="Effective state changes / Total fires">E / F</span>
             </div>
 
             <!-- Rule Matrix View -->
@@ -219,7 +220,7 @@
               <!-- 38.2% Stacked Hairline Metrics -->
               <div class="kpi-secondary">
                 <div class="metric-cell">
-                  <span class="pane-label">APPLIED / FIRED</span>
+                  <span class="pane-label">EFFECTIVE / FIRED</span>
                   <div class="metric-val mono" id="kpi-ratio">0 <span class="metric-dim">/ 0</span></div>
                 </div>
                 <div class="metric-cell">
