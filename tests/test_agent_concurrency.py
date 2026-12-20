@@ -380,3 +380,27 @@ def test_clean_shutdown_before_any_telemetry() -> None:
     stop_event = threading.Event()
     workers = _start_workers(roadnet, (), state, stop_event)
     _shutdown_workers(workers, state, stop_event)
+
+
+def test_shared_state_prunes_completed_reported_steps() -> None:
+    """Ensure completed prior steps are pruned from SharedState._reported on publish.
+
+    Args: None.
+    Returns: None.
+    Raises: AssertionError if completed step entries accumulate unboundedly.
+    Requires (pre): Each step completes with all intersections calling mark_done.
+    Ensures (post): _reported retains only the active step rather than all historical steps.
+    """
+    state = SharedState(("int_1", "int_2"))
+    for step in range(10):
+        records = {
+            "int_1": _make_telemetry(step, "int_1"),
+            "int_2": _make_telemetry(step, "int_2"),
+        }
+        state.publish_telemetry(step, records)
+        state.mark_done(step, "int_1")
+        state.mark_done(step, "int_2")
+        assert state.wait_for_step(step, timeout=1.0) is True
+        state.take_requests(step)
+        assert len(state._reported) == 1
+        assert set(state._reported) == {step}

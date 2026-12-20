@@ -131,8 +131,19 @@ class SharedState:
                 )
             self._current_step = step
             self._telemetry = copied
+            completed_prior = [
+                prior_step
+                for prior_step, reporters in self._reported.items()
+                if prior_step < step and self._intersection_ids.issubset(reporters)
+            ]
+            for prior_step in completed_prior:
+                del self._reported[prior_step]
             self._requests.setdefault(step, [])
             self._reported.setdefault(step, set())
+            assert all(
+                prior_step == step or not self._intersection_ids.issubset(reporters)
+                for prior_step, reporters in self._reported.items()
+            )
             self._condition.notify_all()
             assert self._check_rep()
 
