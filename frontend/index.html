@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CityFlow-Lite — Chronometric Control</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="grain-layer" aria-hidden="true"></div>
+
+    <div class="instrument-shell" id="app">
+      <!-- Top Control Bar (55px Fibonacci height) -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="wordmark" aria-label="CityFlow-Lite">
+            <svg class="brand-mark" width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+              <rect x="1.5" y="1.5" width="15" height="15" rx="2" stroke="currentColor" stroke-width="1.4" stroke-opacity="0.4" />
+              <line x1="9" y1="2.5" x2="9" y2="15.5" stroke="currentColor" stroke-width="1.4" stroke-opacity="0.45" />
+              <line x1="2.5" y1="9" x2="15.5" y2="9" stroke="currentColor" stroke-width="1.4" stroke-opacity="0.45" />
+              <circle cx="9" cy="9" r="2.6" fill="#2EBD85" />
+            </svg>
+            <span class="wordmark-text">CITYFLOW<span class="wordmark-dim">-LITE</span></span>
+          </div>
+          <div class="clock-pill" id="clock-pill" aria-live="off">
+            <span class="status-dot" id="live-dot" aria-hidden="true"></span>
+            <span class="mono" id="step-readout">STEP 0000</span>
+            <span class="sep" aria-hidden="true">/</span>
+            <span class="mono" id="clock-readout">07:30:00</span>
+          </div>
+        </div>
+
+        <nav class="preset-switcher" id="preset-switcher" aria-label="Simulation scenario">
+          <span class="preset-thumb" id="preset-thumb" aria-hidden="true"></span>
+          <button type="button" class="preset-btn active" data-preset="baseline">BASELINE</button>
+          <button type="button" class="preset-btn" data-preset="rush">RUSH GRID</button>
+          <button type="button" class="preset-btn" data-preset="emergency">EMERGENCY</button>
+        </nav>
+
+        <div class="topbar-right">
+          <div class="speed-group" role="group" aria-label="Playback speed">
+            <button type="button" class="chip-btn" data-speed="1">1x</button>
+            <button type="button" class="chip-btn active" data-speed="4">4x</button>
+            <button type="button" class="chip-btn" data-speed="10">10x</button>
+          </div>
+
+          <button type="button" class="ctrl-btn" id="btn-iso" title="Toggle isometric view (I)" aria-pressed="false">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M8 1.8L14 5.1V10.9L8 14.2L2 10.9V5.1L8 1.8Z" stroke="currentColor" stroke-width="1.4" />
+              <path d="M2 5.1L8 8.4L14 5.1M8 8.4V14.2" stroke="currentColor" stroke-width="1.3" stroke-opacity="0.65" />
+            </svg>
+            <span>ISO</span>
+          </button>
+
+          <button type="button" class="ctrl-btn" id="btn-step1" title="Advance 1 step (S)">+1</button>
+          <button type="button" class="ctrl-btn" id="btn-step10" title="Advance 10 steps">+10</button>
+
+          <button type="button" class="ctrl-btn icon-only" id="btn-reset" title="Reset simulation (R)" aria-label="Reset simulation">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M3 8a5 5 0 1 0 1.4-3.5L3 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M3 2.8V6h3.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+
+          <button type="button" class="cta-btn" id="btn-run" title="Run or pause simulation (Space)" aria-pressed="false">
+            <svg class="icon-play" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+              <path d="M3 2.1L10 6L3 9.9V2.1Z" fill="currentColor" />
+            </svg>
+            <svg class="icon-pause" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+              <rect x="2.5" y="2" width="2.4" height="8" rx="0.6" fill="currentColor" />
+              <rect x="7.1" y="2" width="2.4" height="8" rx="0.6" fill="currentColor" />
+            </svg>
+            <span id="run-label">RUN</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Inline error banner (hidden unless API/connection issue occurs) -->
+      <div class="error-banner" id="error-banner" role="alert" hidden>
+        <span class="error-banner-dot" aria-hidden="true"></span>
+        <span id="error-banner-text"></span>
+        <button type="button" class="banner-dismiss" id="btn-dismiss-error" aria-label="Dismiss error">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+            <path d="M2.5 2.5L9.5 9.5M9.5 2.5L2.5 9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+        </button>
+      </div>
+
+      <!-- Golden-Ratio Workspace: 1.618fr (61.8%) Canvas Stage : 1fr (38.2%) Rail -->
+      <main class="workspace">
+        <!-- Left Primary Focal Stage -->
+        <section class="stage-pane" id="stage-pane" aria-label="Traffic network stage">
+          <canvas id="network-canvas"></canvas>
+
+          <div class="stage-skeleton" id="stage-skeleton" aria-hidden="true">
+            <div class="skel-cross"></div>
+          </div>
+
+          <div class="stage-hud-top">
+            <div class="focus-chip" id="focus-chip" hidden>
+              <span class="focus-chip-dot" aria-hidden="true"></span>
+              <span class="mono" id="focus-chip-label">int_1</span>
+              <button type="button" class="focus-clear" id="btn-clear-focus" aria-label="Clear intersection filter">
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+                  <path d="M2 2L8 8M8 2L2 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="stage-legend" aria-label="Signal legend">
+            <span class="legend-item">
+              <span class="swatch swatch-open" aria-hidden="true"></span>
+              <span>OPEN PHASE</span>
+            </span>
+            <span class="legend-item">
+              <span class="swatch swatch-wait" aria-hidden="true"></span>
+              <span>WAIT &lt;0.1</span>
+            </span>
+            <span class="legend-item">
+              <span class="swatch swatch-emg" aria-hidden="true"></span>
+              <span>EMERGENCY</span>
+            </span>
+          </div>
+
+          <div class="stage-hint mono" aria-hidden="true">2x2 GRID · 300M / ROAD</div>
+        </section>
+
+        <!-- Right Instrument Rail: 1.618fr DSL Rules : 1fr Telemetry Delta -->
+        <aside class="rail" aria-label="Rules and telemetry">
+          <!-- Top Pane (61.8%): Rule Matrix & Live ANTLR Editor -->
+          <section class="pane rules-pane">
+            <div class="pane-head">
+              <div class="pane-title-group">
+                <h2 class="pane-label">RULES.TL</h2>
+                <span class="count-badge mono" id="rule-count">10</span>
+              </div>
+              <div class="pane-actions">
+                <button type="button" class="mode-btn" id="btn-edit-dsl" aria-pressed="false">
+                  <svg width="12" height="12" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                    <path d="M2.2 11.8H5L11.5 5.3L8.7 2.5L2.2 9V11.8Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
+                  </svg>
+                  <span id="edit-dsl-label">EDIT</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="rules-col-head mono" aria-hidden="true">
+              <span>ID</span>
+              <span>NODE</span>
+              <span>CONDITION / ACTION</span>
+              <span>A / F</span>
+            </div>
+
+            <!-- Rule Matrix View -->
+            <div class="rules-list" id="rules-list" role="list">
+              <div class="skel-row"></div>
+              <div class="skel-row"></div>
+              <div class="skel-row"></div>
+              <div class="skel-row"></div>
+              <div class="skel-row"></div>
+            </div>
+
+            <!-- Live ANTLR Editor View -->
+            <div class="dsl-editor-wrap" id="dsl-editor-wrap" hidden>
+              <label for="dsl-textarea" class="sr-only">DSL policy rules source</label>
+              <textarea
+                id="dsl-textarea"
+                class="dsl-textarea mono"
+                spellcheck="false"
+                autocomplete="off"
+                autocorrect="off"
+              ></textarea>
+              <div class="editor-status" id="editor-status" role="status" aria-live="polite" hidden></div>
+              <div class="editor-footer">
+                <button type="button" class="ctrl-btn" id="btn-validate-dsl">VALIDATE</button>
+                <button type="button" class="cta-btn compact" id="btn-apply-dsl">APPLY</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Bottom Pane (38.2%): Policy vs Fixed Telemetry Delta -->
+          <section class="pane telemetry-pane" aria-label="Telemetry delta">
+            <div class="telemetry-grid">
+              <!-- 61.8% Focal Delta KPI + Dual Sparkline -->
+              <div class="kpi-primary">
+                <div class="kpi-head">
+                  <span class="pane-label">AVG TRAVEL TIME Δ VS FIXED</span>
+                  <span class="delta-pill mono" id="delta-pill">WARMUP</span>
+                </div>
+                <div class="kpi-figure-row">
+                  <span class="kpi-hero mono" id="kpi-delta">0.0</span>
+                  <span class="kpi-unit mono">s</span>
+                  <span class="kpi-fixed mono" id="kpi-fixed-ref">POL 0.0s · FIX 0.0s</span>
+                </div>
+                <div class="sparkline-wrap">
+                  <svg id="sparkline-svg" viewBox="0 0 260 44" preserveAspectRatio="none" aria-label="Policy versus fixed travel time trend">
+                    <line x1="0" y1="22" x2="260" y2="22" stroke="#303742" stroke-width="0.75" stroke-dasharray="2 3" />
+                    <path id="spark-fixed" fill="none" stroke="#5A6472" stroke-width="1.35" stroke-dasharray="3 3" />
+                    <path id="spark-area" fill="url(#policyGrad)" opacity="0.22" />
+                    <path id="spark-policy" fill="none" stroke="#E8ECF2" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                    <circle id="spark-dot" cx="260" cy="22" r="2.8" fill="#E8ECF2" opacity="0" />
+                    <defs>
+                      <linearGradient id="policyGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stop-color="#E8ECF2" stop-opacity="0.55" />
+                        <stop offset="100%" stop-color="#E8ECF2" stop-opacity="0" />
+                      </linearGradient>
+                    </defs>
+                  </svg>
+                </div>
+              </div>
+
+              <!-- 38.2% Stacked Hairline Metrics -->
+              <div class="kpi-secondary">
+                <div class="metric-cell">
+                  <span class="pane-label">APPLIED / FIRED</span>
+                  <div class="metric-val mono" id="kpi-ratio">0 <span class="metric-dim">/ 0</span></div>
+                </div>
+                <div class="metric-cell">
+                  <span class="pane-label">VEH ACTIVE / DONE</span>
+                  <div class="metric-val mono" id="kpi-queue">0 <span class="metric-dim">/ 0</span></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Compact 3-line Conflict Stream Ticker -->
+            <div class="event-stream" id="event-stream" aria-label="Conflict resolution stream">
+              <div class="stream-empty mono">READY · PRESS RUN</div>
+            </div>
+          </section>
+        </aside>
+      </main>
+    </div>
+
+    <script src="/app.js" defer></script>
+  </body>
+</html>

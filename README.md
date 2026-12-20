@@ -39,6 +39,22 @@ All **169 tests** cover immutable DTOs, road-network ADTs and JSON validation, r
 
 ---
 
+## Running the Interactive Web UI
+
+Launch the golden-ratio **60:30:10** live simulation instrument (backed by the real lockstep workers and ANTLR validator):
+
+```bash
+# Windows PowerShell:
+$env:PYTHONPATH = "src"
+python -m cityflow_lite.web_server --host 127.0.0.1 --port 8765 --preset rush
+```
+
+Then open `http://127.0.0.1:8765` (`Space` run/pause, `S` step +1, `I` isometric view, `R` reset).
+
+Design philosophy: [docs/design_philosophy.md](docs/design_philosophy.md)
+
+---
+
 ## Running the CLI Demo
 
 Compare **fixed-time** traffic lights against **DSL policy** control using the same seed:
