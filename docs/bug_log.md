@@ -57,14 +57,15 @@ immediately localized the failure inside `set_phase()` and `set_tl_phase()`: `si
 
 ---
 
-## Bug 3: Unbounded Growth of `SharedState._reported` Across Lockstep Steps
+## Bug 3: Unbounded Memory/Scan Growth in `SharedState._reported` Across Lockstep Steps (Memory & Performance Defect)
 
-- **Component:** `src/cityflow_lite/state.py` (`SharedState.publish_telemetry`)
-- **Fix Commit:** `19da246` — `fix(state): prune completed prior steps from SharedState._reported`
+- **Origin:** Baseline code (Task 11, `state.py`)
+- **Component:** `src/cityflow_lite/state.py` (`SharedState.publish_telemetry`, `wait_for_step`, `mark_done`)
+- **Fix Commits:** `19da246` — `fix(state): prune completed prior steps from SharedState._reported` (plus follow-up preserving `wait_for_step` semantics on pruned steps via `_contiguous_completed`)
 - **Guarding Test:** `tests/test_agent_concurrency.py::test_shared_state_prunes_completed_reported_steps`
 
 ### Symptom & Reproduction
-Running lockstep simulations over `N` steps (`publish_telemetry -> mark_done -> wait_for_step -> take_requests`) cleaned up `self._requests` via `pop(step, [])`, but left every historical step key `0 .. N - 1` inside `self._reported`. At 1,200 steps, `len(state._reported)` reached 1,200 entries, and `SharedState._check_rep()` scanned every historical entry on every lock acquisition (~9% of runtime overhead at 1,200 steps and unbounded memory growth on long runs).
+This was a memory and performance defect rather than a thread-safety or correctness error: running lockstep simulations over `N` steps cleaned up `self._requests` via `pop(step, [])`, but left every historical step key `0 .. N - 1` inside `self._reported`. At 1,200 steps, `len(state._reported)` reached 1,200 entries, and `SharedState._check_rep()` scanned every historical entry on every lock acquisition (~9% of runtime at 1,200 steps and unbounded memory growth on long runs).
 
 ### Localization via Runtime Assertion
 Adding the bounded-history assertion `assert len(state._reported) == 1` after each completed lockstep iteration immediately failed on step 1 with:
@@ -74,16 +75,18 @@ AssertionError: assert 2 == 1
 ```
 
 ### Root Cause
-`SharedState.take_requests(step)` popped `self._requests[step]`, while `self._reported` had no pruning path anywhere in `SharedState`.
+`SharedState.take_requests(step)` popped `self._requests[step]`, while `self._reported` had no pruning path anywhere in `SharedState`. In addition, naively deleting pruned keys from `_reported` caused `wait_for_step(0)` to time out and return `False` once step `1` was published.
 
 ### Resolution
-- Inside `SharedState.publish_telemetry(step, records)` (under `self._condition`), deleted all `prior_step < step` entries in `self._reported` for which `self._intersection_ids.issubset(reporters)`.
-- Added a postcondition assertion verifying no completed prior step remains in `self._reported`, keeping `_reported` size `O(1)` during normal lockstep execution without disturbing any incomplete step.
+- Added a contiguous completion watermark `self._contiguous_completed = -1` inside `SharedState` (checked in `_check_rep()`).
+- Inside `publish_telemetry(step, records)` (under `self._condition`), advanced `_contiguous_completed` across contiguous completed prior steps and popped them from `self._reported`, keeping `_reported` size `O(1)`.
+- Updated `wait_for_step(step)` to treat `step <= self._contiguous_completed` as already complete (returning `True`), and `mark_done(step, iid)` to ignore stale `step <= self._contiguous_completed` calls so pruned entries are never recreated.
 
 ---
 
-## Bug 4: Barrier Timeout Exception Masking and Incomplete Worker Join in `run_policy()`
+## Bug 4: Barrier Timeout Exception Masking and Incomplete Worker Join in `run_policy()` (Task 12 Review Defect)
 
+- **Origin:** Introduced during initial Task 12 implementation (`34606e2`) and caught during peer review before Task 13b
 - **Component:** `src/cityflow_lite/main.py` (`run_policy`)
 - **Fix Commits:** `d450d70` — `fix(cli): harden shutdown, CLI error exit, and UML accuracy`; `efe6c5a` — `docs: refine thread safety reasoning and test stuck-worker/runtime errors`
 - **Guarding Test:** `tests/test_main.py::test_barrier_timeout_is_not_masked_and_joins_other_workers`

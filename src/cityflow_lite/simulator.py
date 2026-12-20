@@ -1321,7 +1321,8 @@ class Simulator:
         Raises: ValueError for an unknown intersection or invalid phase index;
             AssertionError if the simulator representation invariant fails.
         Requires (pre): The simulator representation invariant holds.
-        Ensures (post): The selected phase is active with elapsed time zero.
+        Ensures (post): The selected phase is active with elapsed time zero,
+            and any active emergency override is cleared.
         """
         assert self._check_rep()
         if not isinstance(intersection_id, str) or intersection_id not in self._signals:
@@ -1355,7 +1356,8 @@ class Simulator:
         Raises: ValueError for an unknown intersection or phase name;
             AssertionError if the simulator representation invariant fails.
         Requires (pre): The simulator representation invariant holds.
-        Ensures (post): The selected phase is active with elapsed time zero.
+        Ensures (post): The selected phase is active with elapsed time zero,
+            and any active emergency override is cleared.
         """
         assert self._check_rep()
         if not isinstance(intersection_id, str) or intersection_id not in self._signals:

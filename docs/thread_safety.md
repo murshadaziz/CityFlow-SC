@@ -24,7 +24,7 @@ Every object touched by more than one thread is accounted for below:
 | `SharedState._current_step` | `state.py` | Main, Workers | Main (`publish_telemetry`) | `SharedState._lock` (via `_condition`) | All reads/writes occur inside `with self._condition:` / `with self._lock:`. |
 | `SharedState._telemetry` | `state.py` | Main (`get_telemetry`), Workers (`wait_for_telemetry`) | Main (`publish_telemetry`) | `SharedState._lock` (via `_condition`) | Replaced atomically with a freshly copied dict of frozen `TelemetryRecord` values under `_lock`. |
 | `SharedState._requests` | `state.py` | Main (`take_requests`) | Main (`publish_telemetry`), Workers (`push_requests`), Main (`take_requests` pops step) | `SharedState._lock` | Workers append validated lists under `_lock`; `take_requests(step)` atomically pops and sorts under `_lock`. |
-| `SharedState._reported` | `state.py` | Main (`wait_for_step`) | Main (`publish_telemetry`), Workers (`mark_done`) | `SharedState._lock` (via `_condition`) | All reads/updates occur inside `with self._condition:`. |
+| `SharedState._reported`, `_contiguous_completed` | `state.py` | Main (`wait_for_step`), Workers (`mark_done`) | Main (`publish_telemetry`), Workers (`mark_done`) | `SharedState._lock` (via `_condition`) | All reads/updates occur inside `with self._condition:`; completed contiguous steps `< _current_step` advance `_contiguous_completed` and are pruned cleanly while `wait_for_step` still returns `True` for pruned steps. |
 | `SharedState._closed` | `state.py` | Main (`wait_for_step`), Workers (`wait_for_telemetry`) | Main (`close`) | `SharedState._lock` (via `_condition`) | Mutated and read exclusively under `_condition`, followed by `notify_all()`. |
 | `SharedState._intersection_ids` | `state.py` | Main, Workers | Main (`__init__` only, before thread start) | **Immutability** (`frozenset[str]`) | Read-only after construction; safe publication before `worker.start()`. |
 | `IntersectionAgentWorker._errors` | `agent.py` | Main (`get_errors`) | Worker (`_record_error`) | Per-worker `self._error_lock` (`threading.Lock`) | Every append and snapshot read holds `_error_lock`; `get_errors()` returns a defensive `tuple` copy (no rep exposure). |
@@ -87,7 +87,7 @@ If a worker thread exited early during rule evaluation without reporting complet
 
 ### 4.4 Timeout Semantics & Clean Shutdown Protocol
 - **Bounded barrier wait:** `run_policy()` calls `state.wait_for_step(step, timeout=step_timeout)`. Note that `wait_for_step()` returns `False` on **both** a timeout and `state.close()`; callers treat `False` as an aborted barrier and raise `RuntimeError`.
-- **Ordered teardown in `finally` (`main.py:250-263`):**
+- **Ordered teardown in `finally` (`main.py:251-263`):**
   1. `stop_event.set()` — signals every worker loop to terminate.
   2. `state.close()` — sets `_closed = True` and calls `_condition.notify_all()`, immediately unblocking all threads waiting inside `wait_for_telemetry` or `wait_for_step`.
   3. `worker.join(timeout=2.0)` — iterates over **all** started workers without aborting on the first slow thread.
@@ -111,4 +111,4 @@ If a worker thread exited early during rule evaluation without reporting complet
 | Barrier timeout raises `RuntimeError` without masking, joins peers, and uses daemon workers | `tests/test_main.py::test_barrier_timeout_is_not_masked_and_joins_other_workers` |
 
 ### Engineering Note on Runtime Overhead
-`SharedState.publish_telemetry(step, ...)` prunes completed prior entries from `self._reported` under `_lock`, keeping `self._reported` bounded at `O(1)` size during lockstep execution (verified by `test_shared_state_prunes_completed_reported_steps`). Profiling shows the primary runtime cost in long policy runs is on the main thread inside `Simulator.telemetry(iid)` (called once per intersection per step, recomputing network-wide maps and running `Simulator._check_rep()`); this is single-threaded and does not affect thread safety or determinism.
+`SharedState.publish_telemetry(step, ...)` advances `_contiguous_completed` and prunes completed prior entries from `self._reported` under `_lock`, keeping `self._reported` bounded at `O(1)` size during contiguous lockstep execution while preserving `wait_for_step(old_step) == True` and ignoring stale `mark_done(old_step)` calls (verified by `test_shared_state_prunes_completed_reported_steps`). Profiling shows the primary runtime cost in long policy runs is on the main thread inside `Simulator.telemetry(iid)` (called once per intersection per step, recomputing network-wide maps and running `Simulator._check_rep()`); this is single-threaded and does not affect thread safety or determinism.

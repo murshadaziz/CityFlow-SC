@@ -404,3 +404,8 @@ def test_shared_state_prunes_completed_reported_steps() -> None:
         state.take_requests(step)
         assert len(state._reported) == 1
         assert set(state._reported) == {step}
+
+    # Pruned completed steps still satisfy wait_for_step and ignore stale mark_done.
+    assert state.wait_for_step(0, timeout=0.05) is True
+    state.mark_done(0, "int_1")
+    assert set(state._reported) == {9}
