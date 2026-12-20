@@ -40,13 +40,17 @@ flowchart LR
     CFG --> MAIN
     FLW --> MAIN
     NET --> SIM
+    NET --> W1
+    NET --> W2
+    NET --> WN
     POL --> ANTLR
     ANTLR --> ERR
     ANTLR --> AST
     AST --> VAL
-    VAL --> W1
-    VAL --> W2
-    VAL --> WN
+    VAL --> MAIN
+    MAIN -- "owned rules (rule_owner)" --> W1
+    MAIN -- "owned rules (rule_owner)" --> W2
+    MAIN -- "owned rules (rule_owner)" --> WN
 
     MAIN --> SIM
     SIM -- "TelemetryRecord (frozen)" --> STATE
@@ -110,18 +114,23 @@ sequenceDiagram
 
         Main->>State: wait_for_step(k, timeout)
         Note right of State: Wait on _condition until all workers report step k
-        State-->>Main: True (all workers done)
+        alt All workers report before timeout
+            State-->>Main: True (all workers done)
 
-        Main->>State: take_requests(k)
-        Note right of State: Pop and sort by (intersection_id, rule_index, rule_id, name, args)
-        State-->>Main: tuple[ActionRequest, ...] (deterministic order)
+            Main->>State: take_requests(k)
+            Note right of State: Pop and sort by (intersection_id, rule_index, rule_id, name, args)
+            State-->>Main: tuple[ActionRequest, ...] (deterministic order)
 
-        Main->>Sim: apply(list(requests))
-        Note left of Sim: Resolve conflicts: EMERGENCY_GREEN, lowest rule_index, min_green, non-phase actions
-        Sim-->>Main: list[Event] (applied=True/False)
+            Main->>Sim: apply(list(requests))
+            Note left of Sim: Resolve conflicts: EMERGENCY_GREEN, lowest rule_index, min_green, non-phase actions
+            Sim-->>Main: list[Event] (applied=True/False)
 
-        Main->>Sim: next_step()
-        Note left of Sim: Advance vehicles via next_speed, cross open links, advance signals, spawn flows
+            Main->>Sim: next_step()
+            Note left of Sim: Advance vehicles via next_speed, cross open links, advance signals, spawn flows
+        else Barrier timeout or state closed
+            State-->>Main: False
+            Main->>Main: raise RuntimeError (triggers finally cleanup)
+        end
     end
 
     Note over Main,W2: Clean Shutdown (finally block)

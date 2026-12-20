@@ -9,6 +9,7 @@ import json
 import logging
 from math import isfinite
 from pathlib import Path
+import sys
 import threading
 
 from cityflow_lite.agent import IntersectionAgentWorker
@@ -62,6 +63,7 @@ class RunResult:
     rules_fired: int
     actions_applied: int
     event_log: EventLog
+    runtime_errors: int = 0
 
     def __post_init__(self) -> None:
         """Validate run metrics and check the representation invariant."""
@@ -77,6 +79,8 @@ class RunResult:
             raise ValueError("rules_fired must be a non-negative integer")
         if not _is_nonnegative_int(self.actions_applied):
             raise ValueError("actions_applied must be a non-negative integer")
+        if not _is_nonnegative_int(self.runtime_errors):
+            raise ValueError("runtime_errors must be a non-negative integer")
         if not isinstance(self.event_log, EventLog) or not self.event_log._check_rep():
             raise ValueError("event_log must be a valid EventLog")
         if self.actions_applied > self.rules_fired:
@@ -98,6 +102,7 @@ class RunResult:
             and _is_nonnegative_int(self.unfinished_vehicles)
             and _is_nonnegative_int(self.rules_fired)
             and _is_nonnegative_int(self.actions_applied)
+            and _is_nonnegative_int(self.runtime_errors)
             and isinstance(self.event_log, EventLog)
             and self.event_log._check_rep()
             and self.actions_applied <= self.rules_fired
@@ -214,13 +219,18 @@ def run_policy(
         for iid in intersection_ids
     ]
     for worker in workers:
-        worker.start()
+        worker.daemon = True
 
     all_events: list[Event] = []
     rules_fired = 0
     actions_applied = 0
+    started_workers: list[IntersectionAgentWorker] = []
+    primary_error: BaseException | None = None
 
     try:
+        for worker in workers:
+            worker.start()
+            started_workers.append(worker)
         for step in range(steps):
             records = {iid: sim.telemetry(iid) for iid in intersection_ids}
             state.publish_telemetry(step, records)
@@ -234,12 +244,26 @@ def run_policy(
             all_events.extend(events)
             actions_applied += sum(1 for event in events if event.applied)
             sim.next_step()
+    except BaseException as error:
+        primary_error = error
+        raise
     finally:
         stop_event.set()
         state.close()
-        for worker in workers:
+        stuck_workers: list[str] = []
+        for worker in started_workers:
             worker.join(timeout=2.0)
-            assert not worker.is_alive(), f"worker {worker.name} failed to shut down"
+            if worker.is_alive():
+                stuck_workers.append(worker.name)
+        if stuck_workers:
+            message = f"workers failed to shut down cleanly: {', '.join(stuck_workers)}"
+            _LOGGER.warning(message)
+            if primary_error is None:
+                raise RuntimeError(message)
+
+    runtime_errors = sum(len(worker.get_errors()) for worker in started_workers)
+    if runtime_errors > 0:
+        _LOGGER.warning("Policy execution recorded %d worker rule error(s).", runtime_errors)
 
     result = RunResult(
         mode="policy",
@@ -249,6 +273,7 @@ def run_policy(
         rules_fired=rules_fired,
         actions_applied=actions_applied,
         event_log=EventLog(all_events),
+        runtime_errors=runtime_errors,
     )
     assert result._check_rep()
     return result
@@ -387,6 +412,10 @@ def format_report(fixed: RunResult, policy: RunResult) -> str:
             f"unfinished {unfinished_delta:+d}"
         ),
     ]
+    if policy.runtime_errors > 0:
+        lines.append(
+            f"Warning: {policy.runtime_errors} worker rule evaluation error(s) were logged and skipped."
+        )
     report = "\n".join(lines)
     assert isinstance(report, str) and bool(report)
     return report
@@ -445,20 +474,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the CityFlow-Lite comparison CLI and print results to stdout.
 
     Args: argv: Optional CLI argument list.
-    Returns: Process exit code (0 on success).
-    Raises: ValueError or OSError if configuration, network, flow, or policy fails;
-        SystemExit on invalid CLI flags.
+    Returns: Process exit code (0 on success, 1 on configuration/input/runtime error).
+    Raises: SystemExit on invalid CLI flags or --help.
     Requires (pre): argv is None or a sequence of CLI argument strings.
-    Ensures (post): Prints the formatted fixed-time vs policy report and returns 0.
+    Ensures (post): Prints the formatted fixed-time vs policy report on success,
+        or a concise error message to stderr with exit code 1 on failure.
     """
     args = parse_args(argv)
-    fixed, policy = run_demo(
-        config_path=args.config,
-        policy_path=args.policy,
-        steps=args.steps,
-        roadnet_path=args.roadnet,
-        flow_path=args.flow,
-    )
+    try:
+        fixed, policy = run_demo(
+            config_path=args.config,
+            policy_path=args.policy,
+            steps=args.steps,
+            roadnet_path=args.roadnet,
+            flow_path=args.flow,
+        )
+    except (OSError, ValueError, RuntimeError) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
     print(format_report(fixed, policy))
     return 0
 

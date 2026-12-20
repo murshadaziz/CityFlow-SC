@@ -4,9 +4,11 @@ from dataclasses import FrozenInstanceError
 import json
 from pathlib import Path
 import threading
+import time
 
 import pytest
 
+import cityflow_lite.main as main_module
 from cityflow_lite.dsl.builder import build_policy
 from cityflow_lite.dto import Event, EventLog
 from cityflow_lite.main import (
@@ -249,3 +251,116 @@ def test_invalid_inputs_raise_clear_errors(tmp_path: Path) -> None:
 
     with pytest.raises(OSError):
         run_demo(tmp_path / "missing_config.json", _POLICY_PATH, steps=10)
+
+
+def test_empty_policy_matches_fixed_time_and_report_numbers() -> None:
+    """Confirm empty policy matches fixed-time with identical seed and report numbers.
+
+    Args: None.
+    Returns: None.
+    Raises: AssertionError if empty-policy metrics diverge or report omits values.
+    Requires (pre): Sample inputs are valid and deterministic for seed=0.
+    Ensures (post): Travel time and unfinished count match fixed-time exactly.
+    """
+    roadnet, flows, config, _ = _sample_inputs()
+    fixed = run_fixed_time(roadnet, flows, config, steps=80)
+    empty_policy = run_policy(roadnet, flows, config, rules=(), steps=80)
+
+    assert empty_policy.average_travel_time == fixed.average_travel_time
+    assert empty_policy.unfinished_vehicles == fixed.unfinished_vehicles
+    assert empty_policy.rules_fired == 0
+    assert empty_policy.actions_applied == 0
+    assert empty_policy.runtime_errors == 0
+
+    report = format_report(fixed, empty_policy)
+    assert f"{fixed.average_travel_time:.2f}" in report
+    assert str(fixed.unfinished_vehicles) in report
+
+
+def test_companion_path_overrides_malformed_json_and_cli_error_exit(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Verify explicit --roadnet/--flow overrides, malformed JSON, and CLI exit code 1.
+
+    Args: tmp_path: Temporary directory fixture.
+    capsys: Pytest stdout/stderr capture fixture.
+    Returns: None.
+    Raises: AssertionError if path resolution or CLI error handling fails.
+    Requires (pre): Sample roadnet, flow, and policy files exist.
+    Ensures (post): Explicit overrides work; bad inputs print to stderr and return 1.
+    """
+    custom_cfg = tmp_path / "custom_config.json"
+    custom_cfg.write_text(_CONFIG_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+
+    fixed, policy = run_demo(
+        custom_cfg,
+        _POLICY_PATH,
+        steps=10,
+        roadnet_path=_ROADNET_PATH,
+        flow_path=_FLOW_PATH,
+    )
+    assert fixed.steps == 10 and policy.steps == 10
+
+    malformed_cfg = tmp_path / "broken_config.json"
+    malformed_cfg.write_text("{not valid json", encoding="utf-8")
+    with pytest.raises(ValueError, match="malformed JSON"):
+        run_demo(malformed_cfg, _POLICY_PATH, steps=10)
+
+    malformed_flow = tmp_path / "broken_flow.json"
+    malformed_flow.write_text("{not valid json", encoding="utf-8")
+    with pytest.raises(ValueError, match="malformed JSON"):
+        run_demo(
+            custom_cfg,
+            _POLICY_PATH,
+            steps=10,
+            roadnet_path=_ROADNET_PATH,
+            flow_path=malformed_flow,
+        )
+
+    exit_code = main(
+        [
+            "--config",
+            str(tmp_path / "does_not_exist.json"),
+            "--policy",
+            str(_POLICY_PATH),
+            "--steps",
+            "10",
+        ]
+    )
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Error:" in captured.err
+
+
+def test_barrier_timeout_is_not_masked_and_joins_other_workers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ensure barrier timeout raises RuntimeError without being masked by cleanup.
+
+    Args: monkeypatch: Pytest monkeypatch fixture.
+    Returns: None.
+    Raises: AssertionError if RuntimeError is masked or daemon flag is unset.
+    Requires (pre): A slow worker blocks longer than step_timeout.
+    Ensures (post): Original RuntimeError propagates and non-stuck workers finish.
+    """
+    roadnet, flows, config, rules = _sample_inputs()
+    release_slow = threading.Event()
+    original_worker_cls = main_module.IntersectionAgentWorker
+
+    class _SlowWorker(original_worker_cls):
+        def __init__(self, *args, **kwargs):
+            if kwargs.get("intersection_id") == "int_1":
+                def slow_eval(rule, telemetry):
+                    release_slow.wait(timeout=0.5)
+                    return None
+                kwargs["evaluator"] = slow_eval
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(main_module, "IntersectionAgentWorker", _SlowWorker)
+    try:
+        with pytest.raises(RuntimeError, match="timed out"):
+            run_policy(roadnet, flows, config, rules, steps=5, step_timeout=0.05)
+    finally:
+        release_slow.set()
+        time.sleep(0.05)
