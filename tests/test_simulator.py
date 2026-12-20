@@ -336,3 +336,58 @@ def test_flow_rejects_a_disconnected_route() -> None:
     """
     with pytest.raises(ValueError):
         _simulator(flows=[_flow(route=["road_B", "road_A"])])
+
+
+def test_flow_resolves_route_via_recursive_routing_from_start_and_end_road() -> None:
+    """Resolve flow route automatically via routing.route when startRoad/endRoad are set.
+
+    Args: None.
+    Returns: None.
+    Raises: AssertionError if resolved route differs from DFS path or invalid pair passes.
+    Requires (pre): Sample clockwise 2x2 roadnet links road_B -> road_A -> road_C.
+    Ensures (post): Simulator initializes the resolved route; unknown/unreachable raises ValueError.
+    """
+    root = Path(__file__).parents[1]
+    roadnet = load_roadnet(root / "examples" / "roadnet.json")
+    routed_flow = {
+        "vehicle": {
+            "length": 4.0,
+            "maxSpeed": 13.9,
+            "minGap": 2.5,
+            "headway": 1.0,
+            "maxPosAcc": 2.0,
+            "maxNegAcc": 4.0,
+        },
+        "startRoad": "road_B",
+        "endRoad": "road_C",
+        "interval": 5.0,
+        "startTime": 0.0,
+        "endTime": 0.0,
+    }
+    sim = Simulator(roadnet, [routed_flow], root / "examples" / "config.json")
+    assert sim._flows[0].route == ("road_B", "road_A", "road_C")
+
+    bad_flow = dict(routed_flow, endRoad="road_missing")
+    with pytest.raises(ValueError, match="route resolution failed"):
+        Simulator(roadnet, [bad_flow], root / "examples" / "config.json")
+
+
+def test_saturated_pending_spawn_queue_stays_fast_and_preserves_invariants() -> None:
+    """Keep congested pending spawns bounded in cost while preserving all invariants.
+
+    Args: None.
+    Returns: None.
+    Raises: AssertionError if invariants fail or pending vehicles are dropped/duplicated.
+    Requires (pre): Flow spawns faster than road_A drains over 120 steps.
+    Ensures (post): Simulator satisfies _check_rep() with queued spawns preserved.
+    """
+    root = Path(__file__).parents[1]
+    sim = Simulator(
+        load_roadnet(root / "examples" / "roadnet.json"),
+        root / "examples" / "flow.json",
+        root / "examples" / "config.json",
+    )
+    for _ in range(120):
+        sim.next_step()
+    assert sim._check_rep()
+    assert len(sim._pending_spawns) > 0

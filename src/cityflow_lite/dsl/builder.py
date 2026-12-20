@@ -104,7 +104,14 @@ class _ASTBuilder(TrafficVisitor):
         return self.visitArgs(args_ctx)
 
     def visitPolicy(self, ctx: TrafficParser.PolicyContext) -> tuple[Rule, ...]:  # noqa: N802
-        """Visit a policy context, skipping any rule that contains parse or lexer errors."""
+        """Visit a policy context, skipping any rule that contains parse or lexer errors.
+
+        Args: ctx: ANTLR PolicyContext parse-tree node.
+        Returns: Tuple of valid Rule AST nodes in file order.
+        Raises: None.
+        Requires (pre): ctx is a TrafficParser.PolicyContext.
+        Ensures (post): Only error-free rules are returned.
+        """
         rules: list[Rule] = []
         for idx, rule_ctx in enumerate(ctx.ruleDecl()):
             if _has_error(rule_ctx) or _rule_overlaps_issue(rule_ctx, self._issues):
@@ -116,7 +123,14 @@ class _ASTBuilder(TrafficVisitor):
         return tuple(rules)
 
     def visitRuleDecl(self, ctx: TrafficParser.RuleDeclContext) -> Rule | None:  # noqa: N802
-        """Visit a single rule declaration context."""
+        """Visit a single rule declaration context.
+
+        Args: ctx: ANTLR RuleDeclContext parse-tree node.
+        Returns: Constructed Rule AST node, or None if incomplete.
+        Raises: ValueError if an AST node violates its invariants.
+        Requires (pre): ctx is a RuleDeclContext.
+        Ensures (post): Returned Rule preserves self._current_index.
+        """
         rule_id = ctx.ID()
         cond_ctx = ctx.cond()
         action_ctx = ctx.action()
@@ -132,23 +146,58 @@ class _ASTBuilder(TrafficVisitor):
         )
 
     def visitNotCond(self, ctx: TrafficParser.NotCondContext) -> Not:  # noqa: N802
-        """Visit a NOT condition."""
+        """Visit a NOT condition.
+
+        Args: ctx: ANTLR NotCondContext node.
+        Returns: Immutable Not AST node.
+        Raises: ValueError if operand is invalid.
+        Requires (pre): ctx contains one child condition.
+        Ensures (post): Returned node wraps the negated child condition.
+        """
         return Not(operand=self.visit(ctx.cond()))
 
     def visitAndCond(self, ctx: TrafficParser.AndCondContext) -> And:  # noqa: N802
-        """Visit an AND condition."""
+        """Visit an AND condition.
+
+        Args: ctx: ANTLR AndCondContext node.
+        Returns: Immutable And AST node.
+        Raises: ValueError if operands are invalid.
+        Requires (pre): ctx contains two child conditions.
+        Ensures (post): Returned node preserves left/right order.
+        """
         return And(left=self.visit(ctx.cond(0)), right=self.visit(ctx.cond(1)))
 
     def visitOrCond(self, ctx: TrafficParser.OrCondContext) -> Or:  # noqa: N802
-        """Visit an OR condition."""
+        """Visit an OR condition.
+
+        Args: ctx: ANTLR OrCondContext node.
+        Returns: Immutable Or AST node.
+        Raises: ValueError if operands are invalid.
+        Requires (pre): ctx contains two child conditions.
+        Ensures (post): Returned node preserves left/right order.
+        """
         return Or(left=self.visit(ctx.cond(0)), right=self.visit(ctx.cond(1)))
 
     def visitParenCond(self, ctx: TrafficParser.ParenCondContext) -> Cond:  # noqa: N802
-        """Unwrap a parenthesized condition."""
+        """Unwrap a parenthesized condition.
+
+        Args: ctx: ANTLR ParenCondContext node.
+        Returns: Inner Cond AST node.
+        Raises: None.
+        Requires (pre): ctx wraps one child condition.
+        Ensures (post): Returned node matches the inner condition.
+        """
         return self.visit(ctx.cond())
 
     def visitCompareCond(self, ctx: TrafficParser.CompareCondContext) -> Compare:  # noqa: N802
-        """Visit a comparison condition."""
+        """Visit a comparison condition.
+
+        Args: ctx: ANTLR CompareCondContext node.
+        Returns: Immutable Compare AST node.
+        Raises: ValueError if operands or operator are invalid.
+        Requires (pre): ctx contains two expressions and one CMP token.
+        Ensures (post): Returned node records left, op, and right.
+        """
         return Compare(
             left=self.visit(ctx.expr(0)),
             op=ctx.CMP().getText(),
@@ -156,7 +205,14 @@ class _ASTBuilder(TrafficVisitor):
         )
 
     def visitRangeCond(self, ctx: TrafficParser.RangeCondContext) -> InRange:  # noqa: N802
-        """Visit an IN_RANGE condition."""
+        """Visit an IN_RANGE condition.
+
+        Args: ctx: ANTLR RangeCondContext node.
+        Returns: Immutable InRange AST node.
+        Raises: ValueError if expression or bounds are invalid.
+        Requires (pre): ctx contains one expression and two NUMBER tokens.
+        Ensures (post): Returned node holds parsed numeric low/high bounds.
+        """
         return InRange(
             expr=self.visit(ctx.expr()),
             low=_parse_number(ctx.NUMBER(0).getText()),
@@ -164,36 +220,78 @@ class _ASTBuilder(TrafficVisitor):
         )
 
     def visitBoolCall(self, ctx: TrafficParser.BoolCallContext) -> Call:  # noqa: N802
-        """Visit a boolean function call condition."""
+        """Visit a boolean function call condition.
+
+        Args: ctx: ANTLR BoolCallContext node.
+        Returns: Immutable Call AST node.
+        Raises: ValueError if name or args are invalid.
+        Requires (pre): ctx contains an ID token and optional args.
+        Ensures (post): Returned node copies args into a tuple.
+        """
         return Call(
             name=ctx.ID().getText(),
             args=self._visit_optional_args(ctx.args()),
         )
 
     def visitCallExpr(self, ctx: TrafficParser.CallExprContext) -> Call:  # noqa: N802
-        """Visit a function call expression."""
+        """Visit a function call expression.
+
+        Args: ctx: ANTLR CallExprContext node.
+        Returns: Immutable Call AST node.
+        Raises: ValueError if name or args are invalid.
+        Requires (pre): ctx contains an ID token and optional args.
+        Ensures (post): Returned node copies args into a tuple.
+        """
         return Call(
             name=ctx.ID().getText(),
             args=self._visit_optional_args(ctx.args()),
         )
 
     def visitNumberExpr(self, ctx: TrafficParser.NumberExprContext) -> Number:  # noqa: N802
-        """Visit a numeric literal expression."""
+        """Visit a numeric literal expression.
+
+        Args: ctx: ANTLR NumberExprContext node.
+        Returns: Immutable Number AST node.
+        Raises: ValueError if token text is not a finite number.
+        Requires (pre): ctx contains a NUMBER token.
+        Ensures (post): Returned node stores int or float value.
+        """
         return Number(value=_parse_number(ctx.NUMBER().getText()))
 
     def visitNameExpr(self, ctx: TrafficParser.NameExprContext) -> Name:  # noqa: N802
-        """Visit a bare identifier expression."""
+        """Visit a bare identifier expression.
+
+        Args: ctx: ANTLR NameExprContext node.
+        Returns: Immutable Name AST node.
+        Raises: ValueError if identifier text is empty.
+        Requires (pre): ctx contains an ID token.
+        Ensures (post): Returned node stores the identifier text.
+        """
         return Name(value=ctx.ID().getText())
 
     def visitAction(self, ctx: TrafficParser.ActionContext) -> Action:  # noqa: N802
-        """Visit a rule action call."""
+        """Visit a rule action call.
+
+        Args: ctx: ANTLR ActionContext node.
+        Returns: Immutable Action AST node.
+        Raises: ValueError if action name or args are invalid.
+        Requires (pre): ctx contains an ID token and optional args.
+        Ensures (post): Returned node copies args into a tuple.
+        """
         return Action(
             name=ctx.ID().getText(),
             args=self._visit_optional_args(ctx.args()),
         )
 
     def visitArgs(self, ctx: TrafficParser.ArgsContext) -> tuple[Expr, ...]:  # noqa: N802
-        """Visit a comma-separated argument list."""
+        """Visit a comma-separated argument list.
+
+        Args: ctx: ANTLR ArgsContext node.
+        Returns: Immutable tuple of Expr AST nodes.
+        Raises: ValueError if any argument expression is invalid.
+        Requires (pre): ctx contains one or more expr nodes.
+        Ensures (post): Argument order is preserved in the returned tuple.
+        """
         return tuple(self.visit(expr) for expr in ctx.expr())
 
 
