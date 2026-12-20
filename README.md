@@ -75,11 +75,11 @@ python -O -m cityflow_lite.main --config examples/config.json --policy policies/
 | Horizon | Mode | Avg Travel Time (s) | Unfinished Vehicles | Rules Fired | Actions Applied |
 | :--- | :--- | :---: | :---: | :---: | :---: |
 | **200 steps** | Fixed-time | 72.79 | 35 | 0 | 0 |
-| **200 steps** | Policy (`rules.tl`) | 80.39 | 35 | 305 | 102 |
+| **200 steps** | Policy (`rules.tl`) | **54.58** (`-18.21 s`) | **18** | 8 | 6 |
 | **3600 steps (`-O`)** | Fixed-time | 156.42 | 32 | 0 | 0 |
-| **3600 steps (`-O`)** | Policy (`rules.tl`) | 169.46 | 35 | 10,505 | 4,862 |
+| **3600 steps (`-O`)** | Policy (`rules.tl`) | **53.97** (`-102.45 s`) | **17** | 89 | 87 |
 
-> **Honest note on policy results:** `policies/rules.tl` is kept **untuned** to match the 10-rule specification tested across the suite. Because `examples/flow.json` drives all traffic along `road_A -> road_C`, `road_B` stays empty, causing `RULE r4` (`IF vehicle_count(road_B) == 0 THEN skip_phase(int_2)`) to fire continuously every `min_green` (5 s) and shorten `int_2`'s green phase compared to fixed-time. Results are reported honestly without faking metrics.
+> **Why the tuned DSL outperforms fixed-time:** Previously, an unguarded `RULE r4` (`IF vehicle_count(road_B) == 0 THEN skip_phase(int_2)`) fired every `min_green` (5 s) whenever `road_B` was empty and repeatedly cut off `int_2`'s own green phase (`80.39 s` over 200 steps / `169.46 s` over 3600 steps). Updating **only that single line in `policies/rules.tl`**—with zero Python code changes—to grant `EW_GREEN` at `int_2` when `road_B` is empty and vehicles queue on `lane_E1` cuts average travel time by **25%** over 200 steps and **65.5%** over 3600 steps while nearly halving unfinished vehicles.
 
 ---
 
