@@ -15,7 +15,7 @@
 - [x] Task 10: Policy file
 - [x] Task 11: Shared state and workers
 - [x] Task 12: Demo
-- [ ] Task 13a: UML and architecture docs
+- [x] Task 13a: UML and architecture docs
 - [ ] Task 13b: Thread safety doc
 - [ ] Task 13c: Concept mapping and bug log
 - [ ] Task 14: Final check
