@@ -9,6 +9,7 @@ import pytest
 
 import cityflow_lite.main as main_module
 from cityflow_lite.dsl.builder import build_policy
+from cityflow_lite.dsl.policy import validate_policy
 from cityflow_lite.dto import Event, EventLog
 from cityflow_lite.main import (
     RunResult,
@@ -438,3 +439,35 @@ def test_rush_scenario_exercises_all_intersections_routing_and_emergency_r6() ->
         and event.applied
         for event in policy.event_log.events
     )
+
+
+def test_arterial_scenario_beats_fixed_time_and_fires_many_distinct_rules() -> None:
+    """Verify twin 4-way arterial loads cleanly, beats fixed-time, and triggers >=8 rules.
+
+    Args: None.
+    Returns: None.
+    Raises: AssertionError if validation fails, too few rules fire, or policy regresses.
+    Requires (pre): examples/arterial_*.json and policies/arterial_rules.tl exist.
+    Ensures (post): Policy improves both avg travel time and unfinished count with 0 errors.
+    """
+    roadnet = load_roadnet(_ROOT / "examples" / "arterial_roadnet.json")
+    rules, issues = build_policy(
+        (_ROOT / "policies" / "arterial_rules.tl").read_text(encoding="utf-8")
+    )
+    assert issues == ()
+    assert validate_policy(rules, roadnet) == []
+
+    fixed, policy = run_demo(
+        _ROOT / "examples" / "arterial_config.json",
+        _ROOT / "policies" / "arterial_rules.tl",
+        steps=200,
+    )
+    assert fixed.steps == 200 and policy.steps == 200
+    assert policy.runtime_errors == 0
+    applied_rules = {
+        event.rule_id for event in policy.event_log.events if event.applied
+    }
+    assert len(applied_rules) >= 8
+    assert {"r1", "r2", "r3", "r4", "r5", "r6"}.issubset(applied_rules)
+    assert policy.average_travel_time < fixed.average_travel_time
+    assert policy.unfinished_vehicles < fixed.unfinished_vehicles
