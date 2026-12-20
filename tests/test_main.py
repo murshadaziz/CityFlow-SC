@@ -404,3 +404,37 @@ def test_worker_runtime_errors_are_counted_and_reported() -> None:
 
     report = format_report(fixed, policy)
     assert "Warning: 5 worker rule evaluation error(s)" in report
+
+
+def test_rush_scenario_exercises_all_intersections_routing_and_emergency_r6() -> None:
+    """Verify extended rush scenario runs the full loop, routing, and real r6 preemption.
+
+    Args: None.
+    Returns: None.
+    Raises: AssertionError if emergency r6, rush cycle r10, or runtime stability fail.
+    Requires (pre): examples/rush_config.json and examples/rush_flow.json exist.
+    Ensures (post): r6 and r10 fire and apply with zero worker runtime errors.
+    """
+    fixed, policy = run_demo(
+        _ROOT / "examples" / "rush_config.json",
+        _POLICY_PATH,
+        steps=120,
+        roadnet_path=_ROADNET_PATH,
+        flow_path=_ROOT / "examples" / "rush_flow.json",
+    )
+    assert fixed.steps == 120 and policy.steps == 120
+    assert policy.runtime_errors == 0
+    fired_rules = {event.rule_id for event in policy.event_log.events}
+    applied_rules = {
+        event.rule_id for event in policy.event_log.events if event.applied
+    }
+    assert "r10" in applied_rules
+    assert "r6" in fired_rules
+    assert "r6" in applied_rules
+    assert any(
+        event.rule_id == "r6"
+        and event.intersection_id == "int_1"
+        and event.args == ("int_1", "EMERGENCY_GREEN")
+        and event.applied
+        for event in policy.event_log.events
+    )

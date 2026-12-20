@@ -1,0 +1,60 @@
+[
+  {
+    "vehicle": {
+      "length": 4.0,
+      "maxSpeed": 13.9,
+      "minGap": 2.5,
+      "headway": 1.0,
+      "maxPosAcc": 2.0,
+      "maxNegAcc": 4.0
+    },
+    "route": ["road_B", "road_A", "road_C"],
+    "interval": 2.0,
+    "startTime": 0.0,
+    "endTime": -1
+  },
+  {
+    "vehicle": {
+      "length": 4.0,
+      "maxSpeed": 13.9,
+      "minGap": 2.5,
+      "headway": 1.0,
+      "maxPosAcc": 2.0,
+      "maxNegAcc": 4.0
+    },
+    "route": ["road_A", "road_C", "road_D"],
+    "interval": 2.0,
+    "startTime": 0.0,
+    "endTime": -1
+  },
+  {
+    "vehicle": {
+      "length": 4.0,
+      "maxSpeed": 13.9,
+      "minGap": 2.5,
+      "headway": 1.0,
+      "maxPosAcc": 2.0,
+      "maxNegAcc": 4.0
+    },
+    "startRoad": "road_D",
+    "endRoad": "road_A",
+    "interval": 3.0,
+    "startTime": 0.0,
+    "endTime": -1
+  },
+  {
+    "vehicle": {
+      "length": 4.0,
+      "maxSpeed": 13.9,
+      "minGap": 2.5,
+      "headway": 1.0,
+      "maxPosAcc": 2.0,
+      "maxNegAcc": 4.0
+    },
+    "route": ["road_B", "road_A"],
+    "interval": 45.0,
+    "startTime": 5.0,
+    "endTime": -1,
+    "emergency": true
+  }
+]
