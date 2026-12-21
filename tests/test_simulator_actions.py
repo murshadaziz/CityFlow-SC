@@ -396,6 +396,60 @@ def test_emergency_opens_only_nearest_movement() -> None:
     assert simulator.telemetry("int_2").emergency_near is True
 
 
+def test_emergency_opens_full_approach_to_prevent_turning_car_deadlock() -> None:
+    """Open all links from the emergency approach road so queued turning cars clear.
+
+    Args: None.
+    Returns: None.
+    Raises: AssertionError if another movement on the same approach stays blocked.
+    Requires (pre): A turning car is ahead of a straight emergency vehicle on road_A.
+    Ensures (post): Both movements on road_A open while opposing road_C stays closed.
+    """
+    roadnet = RoadNet(
+        roads=(
+            Road("road_A", "int_1", "int_2", (Lane("lane_A", 100.0, 10),)),
+            Road("road_B", "int_2", "int_3", (Lane("lane_B", 100.0, 10),)),
+            Road("road_D", "int_2", "int_4", (Lane("lane_D", 100.0, 10),)),
+            Road("road_C", "int_4", "int_2", (Lane("lane_C", 100.0, 10),)),
+        ),
+        intersections=(
+            Intersection("int_1", (), TrafficLight(())),
+            Intersection("int_3", (), TrafficLight(())),
+            Intersection("int_4", (), TrafficLight(())),
+            Intersection(
+                "int_2",
+                (
+                    RoadLink("road_A", "road_B", "go_straight"),
+                    RoadLink("road_A", "road_D", "turn_left"),
+                    RoadLink("road_C", "road_B", "turn_right"),
+                ),
+                TrafficLight(
+                    (
+                        {"name": "EW_GREEN", "time": 20, "availableRoadLinks": [0, 1]},
+                        {"name": "NS_GREEN", "time": 20, "availableRoadLinks": [2]},
+                    )
+                ),
+            ),
+        ),
+    )
+    simulator = Simulator(
+        roadnet,
+        [
+            _flow(["road_A", "road_D"], emergency=False, speed=10.0),
+            {**_flow(["road_A", "road_B"], emergency=True, speed=10.0), "startTime": 1.0, "endTime": 1.0},
+        ],
+        {"interval": 1.0, "seed": 0, "emergency_radius": 100.0},
+    )
+    simulator.next_step()
+    events = simulator.apply(
+        [_request(0, "set_phase", "int_2", "EMERGENCY_GREEN", step=1)]
+    )
+    assert [event.applied for event in events] == [True]
+    assert simulator._link_is_open("road_A", "road_B")
+    assert simulator._link_is_open("road_A", "road_D")
+    assert not simulator._link_is_open("road_C", "road_B")
+
+
 def test_emergency_completion_resumes_the_saved_signal_phase() -> None:
     """Restore the normal phase and its frozen clock when the vehicle clears.
 

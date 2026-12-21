@@ -530,13 +530,17 @@ class Simulator:
     def _nearest_emergency_movement(
         self, intersection_id: str
     ) -> tuple[int, ...] | None:
-        """Find the nearest emergency vehicle's required movement indices.
+        """Find the nearest emergency vehicle's approach road-link indices.
+
+        Opens all links originating from the emergency vehicle's approach road so
+        queued vehicles ahead of it targeting different exits clear without deadlock.
 
         Args: intersection_id: Intersection at the stop line.
-        Returns: Matching road-link indexes, or None if no emergency is near.
+        Returns: Matching approach road-link indexes, or None if no emergency is near.
         Raises: None.
         Requires (pre): intersection_id is a known intersection id.
-        Ensures (post): Simulator state is unchanged.
+        Ensures (post): Simulator state is unchanged; returned indices only belong
+            to the nearest emergency vehicle's approach road.
         """
         candidates: list[tuple[float, str, tuple[int, ...]]] = []
         for state in self._active_vehicles.values():
@@ -557,8 +561,15 @@ class Simulator:
                 (intersection_id, start_road, end_road), ()
             )
             if movement_indices:
+                approach_indices = tuple(
+                    link_index
+                    for link_index, link in enumerate(
+                        self._intersections[intersection_id].get_road_links()
+                    )
+                    if link.start_road == start_road
+                )
                 candidates.append(
-                    (distance, state.vehicle.id, movement_indices)
+                    (distance, state.vehicle.id, approach_indices)
                 )
         if not candidates:
             return None
